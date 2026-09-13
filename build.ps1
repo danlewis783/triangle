@@ -1,11 +1,30 @@
 #requires -Version 7.0
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$BuildRoot = (Join-Path $PSScriptRoot '.build'),
-    [switch]$Offline
+    [switch]$Offline,
+    # Remove the build output (out, repro-* verification trees) and stop.
+    # Nothing else in the build root is a build input, so it is left alone.
+    [switch]$Clean
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$b = [IO.Path]::GetFullPath($BuildRoot)
+$b = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildRoot)
+if ($Clean) {
+    if (-not (Test-Path -LiteralPath $b)) {
+        Write-Host "Nothing to clean: $b does not exist"
+        return
+    }
+    $removed = @()
+    foreach ($item in Get-ChildItem -LiteralPath $b -Force -Directory) {
+        if ($item.Name -eq 'out' -or $item.Name -like 'repro-*') {
+            Remove-Item -LiteralPath $item.FullName -Recurse -Force
+            $removed += $item.Name
+        }
+    }
+    if ($removed) { Write-Host "Removed from ${b}: $($removed -join ', ')" } else { Write-Host "Nothing to clean in $b" }
+    return
+}
 $toolchain = & "$PSScriptRoot/bootstrap.ps1" -BuildRoot $b -Offline:$Offline
 $manifest = Get-Content "$PSScriptRoot/native-dependencies.json" -Raw | ConvertFrom-Json
 $out = Join-Path $b 'out'

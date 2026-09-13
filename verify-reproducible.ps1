@@ -1,11 +1,12 @@
 #requires -Version 7.0
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$BuildRoot = (Join-Path $PSScriptRoot '.build'),
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-$b = [IO.Path]::GetFullPath($BuildRoot)
+$b = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildRoot)
 $toolchain = & "$PSScriptRoot/bootstrap.ps1" -BuildRoot $b -Offline:$Offline
 $manifest = Get-Content "$PSScriptRoot/native-dependencies.json" -Raw | ConvertFrom-Json
 # Unique directories preserve previous results and ensure no outputs are reused.

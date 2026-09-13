@@ -1,4 +1,5 @@
 #requires -Version 7.0
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$BuildRoot = (Join-Path $PSScriptRoot '.build'),
     [switch]$Offline

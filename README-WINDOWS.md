@@ -27,7 +27,11 @@ versions are unavailable; install them through Visual Studio Installer, or
 deliberately update the pins and rerun verification.
 
 No developer prompt or global PATH changes are needed. All three scripts
-retain `-BuildRoot` (default `.build`) and `-Offline` for compatibility.
+retain `-BuildRoot` (default `.build`) and `-Offline` for compatibility;
+parameters must be named, so `.\build.ps1 clean` is rejected rather than
+treated as a build root. `.\build.ps1 -Clean` removes `.build/out` and every
+`repro-*` verification tree and stops; anything else left in `.build` is
+not a build input and can be deleted by hand.
 Every build is now offline; there is no archive cache requirement.
 
 ## Outputs
