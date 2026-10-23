@@ -1,0 +1,4 @@
+# LF everywhere; CRLF only for batch files (cmd.exe misparses labels and GOTO in LF-only batch files).
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
