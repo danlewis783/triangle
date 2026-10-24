@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "target": "x64",
   "msvc": "14.51.36231",
-  "windowsSdk": "10.0.26100.0",
+  "windowsSdk": "10.0.28000.0",
   "artifacts": [
     "triangle.exe",
     "triangle.obj",

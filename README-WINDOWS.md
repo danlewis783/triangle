@@ -18,7 +18,7 @@ Install Visual Studio or Visual Studio Build Tools with **Desktop development
 with C++**, including the versions pinned in `native-dependencies.json`:
 
 - MSVC tools: **14.51.36231** (Hostx64/x64).
-- Windows SDK: **10.0.26100.0**.
+- Windows SDK: **10.0.28000.0**.
 
 `bootstrap.ps1` locates Visual Studio using the installed `vswhere.exe` and
 the Windows SDK using the registry, then validates the required paths. It
