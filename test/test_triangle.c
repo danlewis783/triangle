@@ -3,8 +3,7 @@
 /*  test_triangle.c                                                          */
 /*                                                                           */
 /*  Unit / characterization tests for Triangle, driven through its public    */
-/*  library API (triangulate()).  Built against triangle.c compiled with     */
-/*  -DTRILIBRARY.  Uses the Unity test framework (test/unity).               */
+/*  library API (triangulate()).  Uses the Unity test framework (test/unity). */
 /*                                                                           */
 /*  These are integration-style tests: Triangle is a monolithic file whose   */
 /*  internal routines are not exposed, so we exercise it the intended way -   */

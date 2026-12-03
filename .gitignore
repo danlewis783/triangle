@@ -1,31 +1,7 @@
-# Compiled executables
-triangle
-triangle.exe
-tricall
-tricall.exe
-test/test_triangle.exe
-test/golden_runner.exe
-test/predicate_oracle.exe
-test/contract_validator.exe
-test/phase_runner.exe
-test/.golden-actual/
-test/.coverage/
-
-# Object files and shared libraries
-*.o
-*.obj
-*.dll
-
-# Triangle-generated mesh files (e.g. A.1.node, A.1.ele, A.1.poly).
-# The iteration-number segment distinguishes them from inputs like A.poly.
-*.[0-9]*.node
-*.[0-9]*.ele
-*.[0-9]*.poly
-*.[0-9]*.edge
-*.[0-9]*.neigh
-*.[0-9]*.area
-*.[0-9]*.v.node
-*.[0-9]*.v.edge
+# CMake build and optional coverage output
+/build/
+/CMakeUserPresets.json
+/test/.coverage/
 
 # IntelliJ IDEA
 .idea/
@@ -33,11 +9,3 @@ test/.coverage/
 
 # Claude
 .claude
-
-# Pinned Windows tools and reproducible build outputs
-.build*/
-*.lib
-*.exp
-*.pdb
-*.ilk
-msvc-dll.exe

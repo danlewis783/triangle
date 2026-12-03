@@ -42,8 +42,9 @@ Build and test instructions for this reduced source are in README-WINDOWS.md.
 The original sample input A.poly and example program tricall.c have been
 removed, as they exercised the now-absent command-line and file-I/O paths.
 
-Sections of the original README below that describe the command-line program,
-its switches, and the file formats no longer apply.
+The original README below is retained for historical reference. Its build
+instructions, command-line program, switches, and file formats describe the
+original distribution.
 
 ------------------------------------------------------------------------------
 
