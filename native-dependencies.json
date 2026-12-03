@@ -4,10 +4,8 @@
   "msvc": "14.51.36231",
   "windowsSdk": "10.0.28000.0",
   "artifacts": [
-    "triangle.exe",
     "triangle.obj",
     "triangle-static.lib",
-    "tricall.exe",
     "triangle.dll",
     "triangle.lib",
     "msvc-dll.exe"

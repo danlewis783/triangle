@@ -22,18 +22,8 @@ foreach ($name in $manifest.artifacts) {
     Write-Host "$name $first"
 }
 $out = "$($roots[0])/out"
-Copy-Item -LiteralPath "$PSScriptRoot/A.poly" -Destination $out
 Push-Location $out
 try {
-    & './triangle.exe' 'A.poly'
-    if ($LASTEXITCODE -ne 0) { throw 'Triangle sample failed' }
-    foreach ($name in @('A.1.node', 'A.1.ele', 'A.1.poly')) {
-        if (-not (Test-Path -LiteralPath $name)) { throw "Missing sample output: $name" }
-    }
-    & './triangle.exe' '-pq30a5C' 'A.poly'
-    if ($LASTEXITCODE -ne 0) { throw 'Triangle quality mesh failed' }
-    & './tricall.exe'
-    if ($LASTEXITCODE -ne 0) { throw 'Triangle library sample failed' }
     & './msvc-dll.exe'
     if ($LASTEXITCODE -ne 0) { throw 'DLL runtime sample failed' }
     $objdump = "$($toolchain.Bin)/dumpbin.exe"
@@ -45,4 +35,4 @@ try {
         }
     }
 } finally { Pop-Location }
-Write-Host "PASS: seven identical artifacts, sample programs, and DLL exports. Results: $verification"
+Write-Host "PASS: $($manifest.artifacts.Count) identical artifacts, DLL smoke test, and exports. Results: $verification"

@@ -1,16 +1,18 @@
 # Building Triangle with Microsoft MSVC on Windows x64
 
-Use PowerShell 7 on Windows 11 x64:
+Build and test the reduced, library-only Triangle source from PowerShell 7 on
+Windows 11 x64.
 
 ```powershell
 .\build.ps1
 .\verify-reproducible.ps1 -Offline
+.\test\run-tests.ps1
 ```
 
 The build uses Microsoft `cl.exe`, `link.exe`, `lib.exe`, and `nmake.exe`,
 with Microsoft C runtime libraries and Windows SDK headers/libraries.
-Verification uses Microsoft `dumpbin.exe`. LLVM, MinGW, GCC, and GNU make
-are no longer used.
+The behavioral tests use the same MSVC toolchain. Reproducibility verification
+also uses Microsoft `dumpbin.exe`.
 
 ## Prerequisites
 
@@ -40,18 +42,14 @@ The supported outputs are in `.build/out`:
 
 | File | Purpose |
 | --- | --- |
-| `triangle.exe` | Standalone mesher |
-| `triangle.obj` | Callable MSVC COFF object, replacing `triangle.o` |
+| `triangle.obj` | Callable MSVC COFF object |
 | `triangle-static.lib` | Static library |
-| `tricall.exe` | Sample linked to the static library |
 | `triangle.dll` | Shared library |
 | `triangle.lib` | DLL import library, distinct from the static library |
 | `msvc-dll.exe` | DLL triangulation and allocation smoke test |
 
-`SHA256SUMS` records all seven hashes; a copy of the dependency manifest is
-saved alongside them. The build always recompiles. Old root-level binaries
-or LLVM files left in `.build` are not inputs; use `.build/out/triangle.dll`
-for consumers.
+`SHA256SUMS` records all five hashes, and the build saves a copy of the
+dependency manifest alongside it. The build always recompiles.
 
 ## Build settings
 
@@ -62,8 +60,7 @@ SSE2; it does not define `CPU86` or attempt unsupported x87 precision control.
 
 The Microsoft runtime is linked statically (`/MT`), so deployment does not
 require a separate Visual C++ runtime DLL. Windows system DLLs are still
-required. `TRILIBRARY` enables the callable API, and `triangle.def` explicitly
-exports `triangulate` and `trifree`.
+required. `triangle.def` explicitly exports `triangulate` and `trifree`.
 
 The Win64 pointer tagging fixes using `uintptr_t` remain in place. Verbose
 pointer diagnostics now use `%p` with `void *`, avoiding 64-bit truncation.
@@ -82,13 +79,36 @@ is disabled. Some of these reproducibility switches are experimental or
 undocumented, so changing the toolchain requires rerunning verification.
 
 Verification builds in two unique directories (one containing spaces),
-compares all seven artifacts by SHA-256, runs `A.poly`, runs quality meshing
-with `-pq30a5C`, exercises the static library sample and DLL smoke test, and
-checks both exports with `dumpbin`. Results are retained for inspection.
+compares all five artifacts by SHA-256, exercises triangulation and memory
+release through the DLL, and checks both exports with `dumpbin`. Results
+are retained for inspection.
 
 This checks reproducibility on the current host. Version pins are not hashes
 of every installed Microsoft file; identical sources, scripts, and toolchain
 inputs are required for a cross-machine comparison.
+
+## Behavioral tests
+
+`test/run-tests.ps1` builds the test programs through `build.ps1 -Tests` and
+runs the Unity unit tests, the golden mesh corpus, the exact-sign predicate
+oracle, and the topology and mesh contract validators. The Unity and golden
+tests link against the static library. Generated dumps go to
+`.build/out/golden-actual`, and the runner compares them against `test/golden`
+after normalizing line endings. Use `-Update` on the test runner to refresh
+the baselines after an intentional output change.
+
+The test build also provides `phase_runner.exe` for inspecting intermediate
+meshes. Run the generator with an existing output directory.
+
+```powershell
+$phaseOutput = New-Item -ItemType Directory -Force '.build/phase-meshes'
+& '.build/out/test/phase_runner.exe' $phaseOutput.FullName
+```
+
+Optional source coverage uses `test/coverage.ps1` with `clang`,
+`llvm-profdata`, and `llvm-cov` from LLVM-MinGW on `PATH` or under
+`C:\tools\llvm-mingw\bin`. The script instruments the Unity and golden
+tests and writes its results under `test/.coverage`.
 
 ## DLL consumers, including JNA
 
@@ -114,10 +134,10 @@ From an **x64 Native Tools** prompt at the project root:
 nmake /nologo
 nmake /nologo trilibrary
 nmake /nologo shared
+nmake /nologo tests
 nmake /nologo distclean
 ```
 
 Direct NMAKE writes to the current directory and uses the prompt's tools;
 it does not enforce manifest pins or isolate environment overrides.
-Prefer `build.ps1` for the verified build. The makefile now uses Microsoft
-NMAKE syntax; the original Unix/GNU make workflow has been replaced.
+Prefer `build.ps1` for the verified build.

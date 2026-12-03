@@ -3,6 +3,13 @@ triangle
 triangle.exe
 tricall
 tricall.exe
+test/test_triangle.exe
+test/golden_runner.exe
+test/predicate_oracle.exe
+test/contract_validator.exe
+test/phase_runner.exe
+test/.golden-actual/
+test/.coverage/
 
 # Object files and shared libraries
 *.o

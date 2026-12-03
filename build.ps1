@@ -3,6 +3,7 @@
 param(
     [string]$BuildRoot = (Join-Path $PSScriptRoot '.build'),
     [switch]$Offline,
+    [switch]$Tests,
     # Remove the build output (out, repro-* verification trees) and stop.
     # Nothing else in the build root is a build input, so it is left alone.
     [switch]$Clean
@@ -29,11 +30,18 @@ $toolchain = & "$PSScriptRoot/bootstrap.ps1" -BuildRoot $b -Offline:$Offline
 $manifest = Get-Content "$PSScriptRoot/native-dependencies.json" -Raw | ConvertFrom-Json
 $out = Join-Path $b 'out'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
-foreach ($name in @('triangle.c', 'triangle.h', 'tricall.c', 'triangle.def', 'makefile')) {
+foreach ($name in @('triangle.c', 'triangle.h', 'triangle.def', 'makefile')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $out -Force
 }
 New-Item -ItemType Directory -Path "$out/test" -Force | Out-Null
 Copy-Item -LiteralPath "$PSScriptRoot/test/msvc-dll.c" -Destination "$out/test" -Force
+$targets = @('all')
+if ($Tests) {
+    New-Item -ItemType Directory -Path "$out/test/unity" -Force | Out-Null
+    Copy-Item -Path "$PSScriptRoot/test/*.c", "$PSScriptRoot/test/*.h" -Destination "$out/test" -Force
+    Copy-Item -Path "$PSScriptRoot/test/unity/*.c", "$PSScriptRoot/test/unity/*.h" -Destination "$out/test/unity" -Force
+    $targets += 'tests'
+}
 $environmentNames = @('PATH', 'INCLUDE', 'LIB', 'LIBPATH', 'CL', '_CL_', 'LINK', '_LINK_', 'MAKEFLAGS')
 $saved = @{}
 foreach ($name in $environmentNames) {
@@ -48,7 +56,7 @@ try {
     $env:LIB = $toolchain.Lib
     Push-Location $out
     try {
-        & "$($toolchain.Bin)/nmake.exe" /nologo /A /f makefile all
+        & "$($toolchain.Bin)/nmake.exe" /nologo /A /f makefile @targets
         if ($LASTEXITCODE -ne 0) { throw 'MSVC build failed.' }
         $hashes = foreach ($name in $manifest.artifacts) {
             "{0}  {1}" -f (Get-FileHash -LiteralPath $name -Algorithm SHA256).Hash.ToLowerInvariant(), $name
