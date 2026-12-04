@@ -1,7 +1,6 @@
-# CMake build and optional coverage output
+# CMake build output
 /build/
 /CMakeUserPresets.json
-/test/.coverage/
 
 # IntelliJ IDEA
 .idea/

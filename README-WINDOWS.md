@@ -50,9 +50,6 @@ cmake -E make_directory build\phase-meshes
 .\build\phase_runner.exe build\phase-meshes
 ```
 
-The optional LLVM coverage utility, `test\coverage.ps1`, uses PowerShell and
-LLVM-MinGW. It runs separately from the CMake build and CTest suite.
-
 ## DLL consumers, including JNA
 
 Load `triangle.dll` (for example, JNA `Native.load("triangle", ...)`). The
