@@ -11,6 +11,8 @@ Created as part of the Quake project (tools for earthquake simulation).
 Supported in part by NSF Grant CMS-9318163 and an NSERC 1967 Scholarship.
 There is no warranty whatsoever.  Use at your own risk.
 
+See README-WINDOWS.md for this checkout's CMake build and tests. The build
+instructions below describe the original distribution.
 
 Triangle generates exact Delaunay triangulations, constrained Delaunay
 triangulations, conforming Delaunay triangulations, Voronoi diagrams, and

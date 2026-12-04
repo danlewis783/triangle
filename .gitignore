@@ -27,7 +27,11 @@ tricall.exe
 # Claude
 .claude
 
-# Pinned Windows tools and reproducible build outputs
+# CMake build output
+/build/
+/CMakeUserPresets.json
+
+# Local output from older builds
 .build*/
 *.lib
 *.exp

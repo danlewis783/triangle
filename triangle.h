@@ -25,9 +25,8 @@
 /*                                                                           */
 /*  Triangle must be compiled into an object file (triangle.o) with the      */
 /*  TRILIBRARY symbol defined (generally by using the -DTRILIBRARY compiler  */
-/*  switch).  The makefile included with Triangle will do this for you if    */
-/*  you run "make trilibrary".  The resulting object file can be called via  */
-/*  the procedure triangulate().                                             */
+/*  switch).  The CMake build does this for the static and shared libraries  */
+/*  documented in README-WINDOWS.md.  Link against one to call triangulate(). */
 /*                                                                           */
 /*  If the size of the object file is important to you, you may wish to      */
 /*  generate a reduced version of triangle.o.  The REDUCED symbol gets rid   */
@@ -38,7 +37,7 @@
 /*  eliminates Triangle's -r, -q, -a, -u, -D, -Y, -S, and -s switches.       */
 /*                                                                           */
 /*  IMPORTANT:  These definitions (TRILIBRARY, REDUCED, CDT_ONLY) must be    */
-/*  made in the makefile or in triangle.c itself.  Putting these definitions */
+/*  passed to the compiler or made in triangle.c.  Putting these definitions */
 /*  in this file (triangle.h) will not create the desired effect.            */
 /*                                                                           */
 /*                                                                           */
