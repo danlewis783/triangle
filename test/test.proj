@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Builds triangle.slnx and runs the smoke tests:
+
+    cli_sample     runs the mesher on A.poly and checks that it writes the node, element, and segment files;
+    cli_quality    does the same with quality meshing enabled;
+    static_sample  runs tricall.exe, which is linked with the static library;
+    dll_smoke      runs msvc-dll.exe, which triangulates and frees memory through triangle.dll.
+
+  Every test runs even if an earlier one fails, and the build fails at the end if any did. Configuration is Release
+  unless given; each mesher test works in its own directory under build\test\<configuration>.
+-->
+<Project DefaultTargets="Test" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <RepositoryDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</RepositoryDir>
+    <BinDir>$(RepositoryDir)\build\$(Configuration)</BinDir>
+    <TestOutputDir>$(RepositoryDir)\build\test\$(Configuration)</TestOutputDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <MesherTest Include="cli_sample" Switches="" />
+    <MesherTest Include="cli_quality" Switches="-pq30a5C" />
+    <MeshOutput Include="A.1.node;A.1.ele;A.1.poly" />
+    <ProgramTest Include="static_sample" Program="tricall.exe" />
+    <ProgramTest Include="dll_smoke" Program="msvc-dll.exe" />
+  </ItemGroup>
+
+  <Target Name="Build">
+    <MSBuild Projects="$(RepositoryDir)\triangle.slnx" Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform)" />
+  </Target>
+
+  <Target Name="Test" DependsOnTargets="Build;RunMesherTests;RunProgramTests">
+    <Error Condition="'@(FailedTest)' != ''" Text="Tests failed: @(FailedTest, ', ')." />
+    <Message Importance="high" Text="All tests passed: @(MesherTest, ', '), @(ProgramTest, ', ')." />
+  </Target>
+
+  <!-- Runs once for each mesher test. -->
+  <Target Name="RunMesherTests" Outputs="%(MesherTest.Identity)">
+    <PropertyGroup>
+      <TestName>%(MesherTest.Identity)</TestName>
+      <WorkDir>$(TestOutputDir)\$(TestName)</WorkDir>
+      <ExitCode>-1</ExitCode>
+    </PropertyGroup>
+    <ItemGroup>
+      <MissingOutput Remove="@(MissingOutput)" />
+    </ItemGroup>
+
+    <MakeDir Directories="$(WorkDir)" />
+    <Copy SourceFiles="$(RepositoryDir)\A.poly" DestinationFolder="$(WorkDir)" SkipUnchangedFiles="true" />
+    <Delete Files="@(MeshOutput->'$(WorkDir)\%(Identity)')" />
+    <Exec Command="&quot;$(BinDir)\triangle.exe&quot; %(MesherTest.Switches) A.poly" WorkingDirectory="$(WorkDir)"
+          IgnoreStandardErrorWarningFormat="true" ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="ExitCode" />
+    </Exec>
+
+    <ItemGroup>
+      <MissingOutput Include="@(MeshOutput->'$(WorkDir)\%(Identity)')"
+                     Condition="!Exists('$(WorkDir)\%(MeshOutput.Identity)')" />
+      <FailedTest Include="$(TestName)" Condition="'$(ExitCode)' != '0' or '@(MissingOutput)' != ''" />
+    </ItemGroup>
+    <Warning Condition="'@(MissingOutput)' != ''" Text="$(TestName): missing mesh output: @(MissingOutput, ', ')" />
+    <Message Importance="high" Condition="'$(ExitCode)' == '0' and '@(MissingOutput)' == ''" Text="Passed: $(TestName)" />
+    <Message Importance="high" Condition="'$(ExitCode)' != '0' or '@(MissingOutput)' != ''" Text="FAILED: $(TestName)" />
+  </Target>
+
+  <!-- Runs once for each program test, which passes if the program exits with 0. -->
+  <Target Name="RunProgramTests" Outputs="%(ProgramTest.Identity)">
+    <PropertyGroup>
+      <TestName>%(ProgramTest.Identity)</TestName>
+      <ExitCode>-1</ExitCode>
+    </PropertyGroup>
+    <Exec Command="&quot;$(BinDir)\%(ProgramTest.Program)&quot;" WorkingDirectory="$(BinDir)"
+          IgnoreStandardErrorWarningFormat="true" ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="ExitCode" />
+    </Exec>
+    <ItemGroup>
+      <FailedTest Include="$(TestName)" Condition="'$(ExitCode)' != '0'" />
+    </ItemGroup>
+    <Message Importance="high" Condition="'$(ExitCode)' == '0'" Text="Passed: $(TestName)" />
+    <Message Importance="high" Condition="'$(ExitCode)' != '0'" Text="FAILED: $(TestName) (exit code $(ExitCode))" />
+  </Target>
+</Project>

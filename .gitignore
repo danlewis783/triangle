@@ -27,9 +27,10 @@ tricall.exe
 # Claude
 .claude
 
-# CMake build output
+# MSBuild output, and Visual Studio's state and per-user settings
 /build/
-/CMakeUserPresets.json
+.vs/
+*.vcxproj.user
 
 # Local output from older builds
 .build*/

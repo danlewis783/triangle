@@ -1,3 +1,3 @@
 # triangle: Repository Instructions
 
-- Build with CMake and Ninja in an x64 MSVC environment. Run the smoke tests with CTest as documented in [README-WINDOWS.md](README-WINDOWS.md).
+- Build with MSBuild: `triangle.slnx` and the projects in `msvc` and `test`. Run the smoke tests with `test\test.proj` as documented in [README-WINDOWS.md](README-WINDOWS.md).

@@ -1,0 +1,14 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="msvc/triangle.vcxproj" />
+  <Project Path="msvc/triangle-static.vcxproj" />
+  <Project Path="msvc/triangle-cli.vcxproj" />
+  <Project Path="msvc/tricall.vcxproj" />
+  <Folder Name="/test/">
+    <Project Path="test/msvc-dll.vcxproj" />
+  </Folder>
+</Solution>

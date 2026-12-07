@@ -25,7 +25,7 @@
 /*                                                                           */
 /*  Triangle must be compiled into an object file (triangle.o) with the      */
 /*  TRILIBRARY symbol defined (generally by using the -DTRILIBRARY compiler  */
-/*  switch).  The CMake build does this for the static and shared libraries  */
+/*  switch).  MSBuild does this for the static and shared libraries          */
 /*  documented in README-WINDOWS.md.  Link against one to call triangulate(). */
 /*                                                                           */
 /*  If the size of the object file is important to you, you may wish to      */
