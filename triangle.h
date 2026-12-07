@@ -27,11 +27,18 @@
 /*                                                                           */
 /*  The calling convention for triangulate() follows.                        */
 /*                                                                           */
-/*      void triangulate(triswitches, in, out, vorout)                       */
+/*      int triangulate(triswitches, in, out, vorout)                        */
 /*      char *triswitches;                                                   */
 /*      struct triangulateio *in;                                            */
 /*      struct triangulateio *out;                                           */
 /*      struct triangulateio *vorout;                                        */
+/*                                                                           */
+/*  MODIFICATION: triangulate() returns TRIANGLE_OK (zero) on success, and   */
+/*  otherwise one of the TRIANGLE_E codes below.  The original returned      */
+/*  nothing and ended the process on an error; this one leaves `out' as it   */
+/*  was and frees everything the call allocated.  tristrerror() describes a  */
+/*  code.  The library keeps no global state, so several threads may call    */
+/*  triangulate() at once.                                                   */
 /*                                                                           */
 /*  `triswitches' is a string containing the command line switches you wish  */
 /*  to invoke.  No initial dash is required.  Some suggestions:              */
@@ -250,6 +257,29 @@ struct triangulateio {
 #define VOID int          /* historical pseudo-void type; matches triangle.c */
 #endif /* not VOID */
 
-void triangulate(char *, struct triangulateio *, struct triangulateio *,
-                 struct triangulateio *);
+/* Status codes returned by triangulate().                                   */
+
+#define TRIANGLE_OK               0                              /* Success. */
+#define TRIANGLE_EMAXAREA         1    /* The `a' switch was given a number  */
+                                       /*   that is not greater than zero.   */
+#define TRIANGLE_ETOOFEWVERTICES  2     /* Fewer than three input vertices. */
+#define TRIANGLE_EINVALIDINPUT    3    /* An argument or a required array is */
+                                       /*   NULL, a count is negative, or    */
+                                       /*   there are too many points.       */
+#define TRIANGLE_ENONFINITE       4    /* An input vertex coordinate is NaN  */
+                                       /*   or infinite.                     */
+#define TRIANGLE_EPRECISION       5    /* Refinement would have to split a   */
+                                       /*   segment shorter than the         */
+                                       /*   floating-point precision allows. */
+#define TRIANGLE_EINTERNAL        6    /* The mesh reached a state the       */
+                                       /*   algorithm considers impossible.  */
+#define TRIANGLE_ENOMEMORY        7                       /* Out of memory. */
+#define TRIANGLE_EIDENTICAL       8    /* Every input vertex is in the same  */
+                                       /*   place.                           */
+#define TRIANGLE_EDEGENERATEEDGE  9    /* Refinement met a triangle edge of  */
+                                       /*   zero or infinite length.         */
+
+int triangulate(char *, struct triangulateio *, struct triangulateio *,
+                struct triangulateio *);
 void trifree(VOID *memptr);
+const char *tristrerror(int status);

@@ -67,8 +67,21 @@ mkdir build\phase-meshes
 ## DLL consumers, including JNA
 
 Load `triangle.dll` (for example, JNA `Native.load("triangle", ...)`). The
-Windows x64 build uses double-precision coordinates and exports `triangulate`
-and `trifree`.
+Windows x64 build uses double-precision coordinates and exports `triangulate`,
+`trifree`, and `tristrerror`.
+
+`triangulate` returns 0 on success and otherwise one of the `TRIANGLE_E` codes
+in `triangle.h`, leaving the output structure as it was; `tristrerror` returns
+a description of a code. A JNA interface that declares `triangulate` as `void`
+keeps working but does not see errors. Declare it `int` to see them:
+
+```java
+int triangulate(String switches, TriangulateIO in, TriangulateIO out,
+                Pointer vorout);
+String tristrerror(int status);
+```
+
+Several threads may call `triangulate` at once.
 
 Free Triangle-owned outputs through **the DLL's `trifree`**. Free caller-owned
 inputs through their original allocator.

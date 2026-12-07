@@ -41,6 +41,38 @@ neighbour output) are retained and unchanged in behaviour.  A golden-output
 test corpus (see the test/ directory) verifies that the reduced source
 produces byte-identical meshes for the retained feature set.
 
+The following bug fixes and speed-ups come from the Rust port of this
+library (triangle-light-rust), whose differential tests confirm that, for
+every input the original handles, the mesh is unchanged.  Each change is
+marked MODIFICATION in triangle.c.
+  - triangulate() returns a status code (TRIANGLE_OK, or one of the
+    TRIANGLE_E codes in triangle.h) where the original ended the process.
+    On failure it leaves `out' as it was and frees everything it
+    allocated.  tristrerror() describes a code.
+  - It checks its input: NULL arguments and arrays, negative counts, and
+    NaN or infinite coordinates are reported instead of read.
+  - Inputs that crashed the original are handled: every vertex in the same
+    place (unbounded recursion) is reported; collinear vertices with the
+    c, q, or a switch and without p (a NULL dereference) give an empty
+    mesh; a segment that ends at a duplicate vertex (a pointer that was
+    never set) is found by point location; and two mesh vertices in one
+    place when refinement starts (writes outside the bad triangle queues)
+    are reported.
+  - No global state: the random seed is kept in the mesh, and the exact
+    arithmetic constants are compile-time constants, so several threads
+    may call triangulate() at once.
+  - The edge list (-e) no longer depends on where malloc() puts the memory
+    pools: each interior edge is listed from whichever of its triangles
+    comes first in the pool.  This is the order the original gives when
+    each block of the pool lies above the one before.
+  - Allocation sizes are size_t, so blocks of 2 GB or more no longer
+    overflow, and a long number after q or a no longer overruns a buffer.
+  - The orientation test checks first the one error bound that nearly
+    always settles it, and the bad triangle queues read a key's binary
+    exponent instead of finding it by repeated squaring.  These make the
+    library about 5% faster overall and up to 11% faster in refinement
+    with an area bound.
+
 Build and test instructions for this reduced source are in README-WINDOWS.md.
 The original command-line sample A.poly and library example tricall.c have
 been removed. The library example used Voronoi output and mesh refinement.

@@ -2,3 +2,4 @@ LIBRARY triangle
 EXPORTS
     triangulate
     trifree
+    tristrerror

@@ -327,6 +327,8 @@
 #include <string.h>
 #include <math.h>
 #include <stdint.h>   /* uintptr_t: pointer-sized integer for the handle macros */
+#include <limits.h>
+#include <setjmp.h>
 #ifndef NO_TIMER
 #include <sys/time.h>
 #endif /* not NO_TIMER */
@@ -584,18 +586,59 @@ struct memorypool {
 
 
 /* Global constants.                                                         */
+/*                                                                           */
+/* MODIFICATION: these were variables that exactinit() computed at the start */
+/*   of every call to triangulate().  They are the values its loop arrives   */
+/*   at for IEEE 754 arithmetic, fixed at compile time so that concurrent    */
+/*   calls share no writable state and the compiler can fold them into the   */
+/*   predicates.                                                             */
+/*                                                                           */
+/* With `epsilon' the machine epsilon (2^-53 for doubles, 2^-24 for floats), */
+/*   `splitter' is 2^27 + 1 (2^12 + 1), used to split REAL factors for exact */
+/*   multiplication, and the error bounds of the orientation and incircle    */
+/*   tests are, as the original computed them in double precision:           */
+/*                                                                           */
+/*     resulterrbound = (3.0 + 8.0 * epsilon) * epsilon                      */
+/*     ccwerrboundA = (3.0 + 16.0 * epsilon) * epsilon                       */
+/*     ccwerrboundB = (2.0 + 12.0 * epsilon) * epsilon                       */
+/*     ccwerrboundC = (9.0 + 64.0 * epsilon) * epsilon * epsilon             */
+/*     iccerrboundA = (10.0 + 96.0 * epsilon) * epsilon                      */
+/*     iccerrboundB = (4.0 + 48.0 * epsilon) * epsilon                       */
+/*     iccerrboundC = (44.0 + 576.0 * epsilon) * epsilon * epsilon           */
+/*                                                                           */
+/*   Each is written out to 17 significant digits, which gives the double    */
+/*   (or float) exactly.  (The compiler will not evaluate the expressions    */
+/*   at compile time under /fp:strict.)                                      */
 
-REAL splitter;       /* Used to split REAL factors for exact multiplication. */
-REAL epsilon;                             /* Floating-point machine epsilon. */
-REAL resulterrbound;
-REAL ccwerrboundA, ccwerrboundB, ccwerrboundC;
-REAL iccerrboundA, iccerrboundB, iccerrboundC;
-REAL o3derrboundA, o3derrboundB, o3derrboundC;
+#ifdef SINGLE
+static const REAL splitter = 4097.0;
+static const REAL resulterrbound = 1.788139627478813e-07;
+static const REAL ccwerrboundA = 1.7881399116959074e-07;
+static const REAL ccwerrboundB = 1.192093321833454e-07;
+static const REAL ccwerrboundC = 3.1974436661731664e-14;
+static const REAL iccerrboundA = 5.960467888144194e-07;
+static const REAL iccerrboundB = 2.384187496318191e-07;
+static const REAL iccerrboundC = 1.5631952383996645e-13;
+#else /* not SINGLE */
+static const REAL splitter = 134217729.0;
+static const REAL resulterrbound = 3.3306690738754706e-16;
+static const REAL ccwerrboundA = 3.3306690738754716e-16;
+static const REAL ccwerrboundB = 2.2204460492503146e-16;
+static const REAL ccwerrboundC = 1.1093356479670487e-31;
+static const REAL iccerrboundA = 1.1102230246251577e-15;
+static const REAL iccerrboundB = 4.440892098500632e-16;
+static const REAL iccerrboundC = 5.423418723394464e-31;
+#endif /* not SINGLE */
 
-/* Random number seed is not constant, but I've made it global anyway.       */
 
-unsigned long randomseed;                     /* Current random number seed. */
+/* MODIFICATION: a block of the triangle pool:  the addresses of its first    */
+/*   triangle and of the end of its last, and its position in the pool's     */
+/*   list of blocks.                                                         */
 
+struct triblock {
+  uintptr_t start, end;
+  int order;
+};
 
 /* Mesh data structure.  Triangle operates on only one mesh, but the mesh    */
 /*   structure is used (instead of global variables) to allow reentrancy.    */
@@ -649,10 +692,24 @@ struct mesh {
   int checkquality;                  /* Has quality triangulation begun yet? */
   int readnodefile;                           /* Has a .node file been read? */
   long samples;              /* Number of random samples for point location. */
+  unsigned long randomseed;                   /* Current random number seed. */
 
-  long incirclecount;                 /* Number of incircle tests performed. */
-  long counterclockcount;     /* Number of counterclockwise tests performed. */
-  long circumcentercount;  /* Number of circumcenter calculations performed. */
+/* MODIFICATION: an error found where the original had no way to report it, */
+/*   held until enforcequality() next checks for it.  Zero if none.          */
+
+  int fault;
+
+/* MODIFICATION: temporary arrays, recorded here so that triangledeinit()    */
+/*   can free them if an error ends the triangulation early.                 */
+
+  vertex *sortarray;
+  struct otri *regiontris;
+
+/* MODIFICATION: the blocks of the triangle pool, sorted by address, so that */
+/*   writeedges() can tell which of two triangles comes first in the pool.   */
+
+  struct triblock *triblocks;
+  int triblockcount;
 
 /* Pointer to the `triangle' that occupies all of "outer space."             */
 
@@ -1241,21 +1298,46 @@ int minus1mod3[3] = {2, 0, 1};
 /**                                                                         **/
 /**                                                                         **/
 
+/* MODIFICATION: the original ended the process here.  A library must not,   */
+/*   so triangulate() sets a jump buffer before it starts, and triexit()     */
+/*   returns to it with `status', one of the TRIANGLE_E codes in triangle.h. */
+/*   The buffer is per thread, so that several threads can triangulate at    */
+/*   once.  Outside triangulate() there is nowhere to return to, and          */
+/*   triexit() ends the process as it always did.                            */
+
+#if defined(_MSC_VER)
+#define TRI_THREAD_LOCAL __declspec(thread)
+#elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+#define TRI_THREAD_LOCAL _Thread_local
+#else
+#define TRI_THREAD_LOCAL __thread
+#endif
+
+static TRI_THREAD_LOCAL jmp_buf *trierrorjump = (jmp_buf *) NULL;
+static TRI_THREAD_LOCAL int trierrorstatus = 0;
+
 void triexit(int status)
 
 {
+  if (trierrorjump != (jmp_buf *) NULL) {
+    trierrorstatus = status;
+    longjmp(*trierrorjump, 1);
+  }
   exit(status);
 }
 
-VOID *trimalloc(int size)
+/* MODIFICATION: the size is a size_t.  It was an int, which overflowed for  */
+/*   memory blocks of 2 GB or more.                                          */
+
+VOID *trimalloc(size_t size)
 
 {
   VOID *memptr;
 
-  memptr = (VOID *) malloc((unsigned int) size);
+  memptr = (VOID *) malloc(size);
   if (memptr == (VOID *) NULL) {
     printf("Error:  Out of memory.\n");
-    triexit(1);
+    triexit(TRIANGLE_ENOMEMORY);
   }
   return(memptr);
 }
@@ -1281,7 +1363,7 @@ void internalerror()
   printf("  Please report this bug to jrs@cs.berkeley.edu\n");
   printf("  Include the message above, your input data set, and the exact\n");
   printf("    command line you used to run Triangle.\n");
-  triexit(1);
+  triexit(TRIANGLE_EINTERNAL);
 }
 
 /*****************************************************************************/
@@ -1327,8 +1409,12 @@ void parsecommandline(int argc, char **argv, struct behavior *b)
             while (((argv[i][j + 1] >= '0') && (argv[i][j + 1] <= '9')) ||
                    (argv[i][j + 1] == '.')) {
               j++;
-              workstring[k] = argv[i][j];
-              k++;
+              /* MODIFICATION: a number too long for `workstring' is cut */
+              /*   short instead of overrunning it.                     */
+              if (k < FILENAMESIZE - 1) {
+                workstring[k] = argv[i][j];
+                k++;
+              }
             }
             workstring[k] = '\0';
             b->minangle = (REAL) strtod(workstring, (char **) NULL);
@@ -1345,14 +1431,16 @@ void parsecommandline(int argc, char **argv, struct behavior *b)
             while (((argv[i][j + 1] >= '0') && (argv[i][j + 1] <= '9')) ||
                    (argv[i][j + 1] == '.')) {
               j++;
-              workstring[k] = argv[i][j];
-              k++;
+              if (k < FILENAMESIZE - 1) {
+                workstring[k] = argv[i][j];
+                k++;
+              }
             }
             workstring[k] = '\0';
             b->maxarea = (REAL) strtod(workstring, (char **) NULL);
             if (b->maxarea <= 0.0) {
               printf("Error:  Maximum area must be greater than zero.\n");
-              triexit(1);
+              triexit(TRIANGLE_EMAXAREA);
 	    }
 	  } else {
             b->vararea = 1;
@@ -1406,7 +1494,10 @@ void parsecommandline(int argc, char **argv, struct behavior *b)
           b->steiner = 0;
           while ((argv[i][j + 1] >= '0') && (argv[i][j + 1] <= '9')) {
             j++;
-            b->steiner = b->steiner * 10 + (int) (argv[i][j] - '0');
+            /* MODIFICATION: unsigned arithmetic, which wraps around where */
+            /*   the original's signed overflow was undefined.            */
+            b->steiner = (int) ((unsigned int) b->steiner * 10u +
+                                (unsigned int) (argv[i][j] - '0'));
           }
         }
 #endif /* not CDT_ONLY */
@@ -1736,8 +1827,8 @@ void poolinit(struct memorypool *pool, int bytecount, int itemcount,
   /*   pointer (to point to the next block) are allocated, as well as space */
   /*   to ensure alignment of the items.                                    */
   pool->firstblock = (VOID **)
-    trimalloc(pool->itemsfirstblock * pool->itembytes + (int) sizeof(VOID *) +
-              pool->alignbytes);
+    trimalloc((size_t) pool->itemsfirstblock * (size_t) pool->itembytes +
+              sizeof(VOID *) + (size_t) pool->alignbytes);
   /* Set the next block pointer to NULL. */
   *(pool->firstblock) = (VOID *) NULL;
   poolrestart(pool);
@@ -1783,9 +1874,9 @@ VOID *poolalloc(struct memorypool *pool)
       /* Check if another block must be allocated. */
       if (*(pool->nowblock) == (VOID *) NULL) {
         /* Allocate a new block of items, pointed to by the previous block. */
-        newblock = (VOID **) trimalloc(pool->itemsperblock * pool->itembytes +
-                                       (int) sizeof(VOID *) +
-                                       pool->alignbytes);
+        newblock = (VOID **)
+          trimalloc((size_t) pool->itemsperblock * (size_t) pool->itembytes +
+                    sizeof(VOID *) + (size_t) pool->alignbytes);
         *(pool->nowblock) = (VOID *) newblock;
         /* The next block pointer is NULL. */
         *newblock = (VOID *) NULL;
@@ -1938,7 +2029,7 @@ void dummyinit(struct mesh *m, struct behavior *b, int trianglebytes,
   uintptr_t alignptr;
 
   /* Set up `dummytri', the `triangle' that occupies "outer space." */
-  m->dummytribase = (triangle *) trimalloc(trianglebytes +
+  m->dummytribase = (triangle *) trimalloc((size_t) trianglebytes +
                                            m->triangles.alignbytes);
   /* Align `dummytri' on a `triangles.alignbytes'-byte boundary. */
   alignptr = (uintptr_t) m->dummytribase;
@@ -1961,7 +2052,7 @@ void dummyinit(struct mesh *m, struct behavior *b, int trianglebytes,
     /* Set up `dummysub', the omnipresent subsegment pointed to by any */
     /*   triangle side or subsegment end that isn't attached to a real */
     /*   subsegment.                                                   */
-    m->dummysubbase = (subseg *) trimalloc(subsegbytes +
+    m->dummysubbase = (subseg *) trimalloc((size_t) subsegbytes +
                                            m->subsegs.alignbytes);
     /* Align `dummysub' on a `subsegs.alignbytes'-byte boundary. */
     alignptr = (uintptr_t) m->dummysubbase;
@@ -2273,7 +2364,8 @@ vertex getvertex(struct mesh *m, struct behavior *b, int number)
   alignptr = (uintptr_t) (getblock + 1);
   foundvertex = (char *) (alignptr + (unsigned long) m->vertices.alignbytes -
                           (alignptr % (unsigned long) m->vertices.alignbytes));
-  return (vertex) (foundvertex + m->vertices.itembytes * (number - current));
+  return (vertex) (foundvertex + (size_t) m->vertices.itembytes *
+                                 (size_t) (number - current));
 }
 
 /*****************************************************************************/
@@ -2282,25 +2374,31 @@ vertex getvertex(struct mesh *m, struct behavior *b, int number)
 /*                                                                           */
 /*****************************************************************************/
 
+/*  MODIFICATION: frees everything unconditionally, so that it can be called */
+/*  after an error at any stage.  triangleinit() leaves every pool empty and */
+/*  every pointer NULL, and pooldeinit() leaves a pool empty again.          */
+
 void triangledeinit(struct mesh *m, struct behavior *b)
 
 {
+  (void) b;
   pooldeinit(&m->triangles);
   trifree((VOID *) m->dummytribase);
-  if (b->usesegments) {
-    pooldeinit(&m->subsegs);
-    trifree((VOID *) m->dummysubbase);
-  }
+  m->dummytribase = (triangle *) NULL;
+  pooldeinit(&m->subsegs);
+  trifree((VOID *) m->dummysubbase);
+  m->dummysubbase = (subseg *) NULL;
   pooldeinit(&m->vertices);
-#ifndef CDT_ONLY
-  if (b->quality) {
-    pooldeinit(&m->badsubsegs);
-    if ((b->minangle > 0.0) || b->vararea || b->fixedarea) {
-      pooldeinit(&m->badtriangles);
-      pooldeinit(&m->flipstackers);
-    }
-  }
-#endif /* not CDT_ONLY */
+  pooldeinit(&m->viri);
+  pooldeinit(&m->badsubsegs);
+  pooldeinit(&m->badtriangles);
+  pooldeinit(&m->flipstackers);
+  trifree((VOID *) m->sortarray);
+  m->sortarray = (vertex *) NULL;
+  trifree((VOID *) m->regiontris);
+  m->regiontris = (struct otri *) NULL;
+  trifree((VOID *) m->triblocks);
+  m->triblocks = (struct triblock *) NULL;
 }
 
 /**                                                                         **/
@@ -2514,28 +2612,18 @@ void makesubseg(struct mesh *m, struct osub *newsubseg)
 
 /*****************************************************************************/
 /*                                                                           */
-/*  exactinit()   Initialize the variables used for exact arithmetic.        */
+/*  exactinit()   Prepare the floating-point unit for exact arithmetic.      */
 /*                                                                           */
-/*  `epsilon' is the largest power of two such that 1.0 + epsilon = 1.0 in   */
-/*  floating-point arithmetic.  `epsilon' bounds the relative roundoff       */
-/*  error.  It is used for floating-point error analysis.                    */
-/*                                                                           */
-/*  `splitter' is used to split floating-point numbers into two half-        */
-/*  length significands for exact multiplication.                            */
-/*                                                                           */
-/*  I imagine that a highly optimizing compiler might be too smart for its   */
-/*  own good, and somehow cause this routine to fail, if it pretends that    */
-/*  floating-point arithmetic is too much like real arithmetic.              */
-/*                                                                           */
-/*  Don't change this routine unless you fully understand it.                */
+/*  MODIFICATION: the original also computed `epsilon', `splitter', and the  */
+/*  error bounds here, by repeatedly halving `epsilon' until 1.0 + epsilon   */
+/*  equals 1.0.  For IEEE 754 arithmetic that loop always arrives at the     */
+/*  values now defined as constants near the top of this file.  What remains */
+/*  is setting the x87 precision on the platforms that need it.              */
 /*                                                                           */
 /*****************************************************************************/
 
 void exactinit()
 {
-  REAL half;
-  REAL check, lastcheck;
-  int every_other;
 #ifdef LINUX
   int cword;
 #endif /* LINUX */
@@ -2557,37 +2645,6 @@ void exactinit()
 #endif /* not SINGLE */
   _FPU_SETCW(cword);
 #endif /* LINUX */
-
-  every_other = 1;
-  half = 0.5;
-  epsilon = 1.0;
-  splitter = 1.0;
-  check = 1.0;
-  /* Repeatedly divide `epsilon' by two until it is too small to add to      */
-  /*   one without causing roundoff.  (Also check if the sum is equal to     */
-  /*   the previous sum, for machines that round up instead of using exact   */
-  /*   rounding.  Not that these routines will work on such machines.)       */
-  do {
-    lastcheck = check;
-    epsilon *= half;
-    if (every_other) {
-      splitter *= 2.0;
-    }
-    every_other = !every_other;
-    check = 1.0 + epsilon;
-  } while ((check != 1.0) && (check != lastcheck));
-  splitter += 1.0;
-  /* Error bounds for orientation and incircle tests. */
-  resulterrbound = (3.0 + 8.0 * epsilon) * epsilon;
-  ccwerrboundA = (3.0 + 16.0 * epsilon) * epsilon;
-  ccwerrboundB = (2.0 + 12.0 * epsilon) * epsilon;
-  ccwerrboundC = (9.0 + 64.0 * epsilon) * epsilon * epsilon;
-  iccerrboundA = (10.0 + 96.0 * epsilon) * epsilon;
-  iccerrboundB = (4.0 + 48.0 * epsilon) * epsilon;
-  iccerrboundC = (44.0 + 576.0 * epsilon) * epsilon * epsilon;
-  o3derrboundA = (7.0 + 56.0 * epsilon) * epsilon;
-  o3derrboundB = (3.0 + 28.0 * epsilon) * epsilon;
-  o3derrboundC = (26.0 + 288.0 * epsilon) * epsilon * epsilon;
 }
 
 /*****************************************************************************/
@@ -2858,13 +2915,22 @@ REAL counterclockwise(struct mesh *m, struct behavior *b,
   REAL detleft, detright, det;
   REAL detsum, errbound;
 
-  m->counterclockcount++;
+  (void) m;
 
   detleft = (pa[0] - pc[0]) * (pb[1] - pc[1]);
   detright = (pa[1] - pc[1]) * (pb[0] - pc[0]);
   det = detleft - detright;
 
-  if (b->noexact) {
+  /* MODIFICATION: one test that nearly always succeeds comes first.  The   */
+  /*   original's tests of the signs of `detleft' and `detright' below go   */
+  /*   either way about equally often, which a processor cannot predict.    */
+  /*   The result is the same in every case.  When the two products have    */
+  /*   the same sign, the sum of their magnitudes is exactly the original's */
+  /*   `detsum', so this is the original's own test; when they differ in    */
+  /*   sign, the original returns `det' whatever it is.  (Absolute() is     */
+  /*   faster here than fabs() with Microsoft's compiler.)                  */
+  errbound = ccwerrboundA * (Absolute(detleft) + Absolute(detright));
+  if ((det >= errbound) || (-det >= errbound) || b->noexact) {
     return det;
   }
 
@@ -3491,7 +3557,7 @@ REAL incircle(struct mesh *m, struct behavior *b,
   REAL det;
   REAL permanent, errbound;
 
-  m->incirclecount++;
+  (void) m;
 
   adx = pa[0] - pd[0];
   bdx = pb[0] - pd[0];
@@ -3556,8 +3622,6 @@ void findcircumcenter(struct mesh *m, struct behavior *b,
   REAL denominator;
   REAL dx, dy, dxoff, dyoff;
 
-  m->circumcentercount++;
-
   /* Compute the circumcenter of the triangle. */
   xdo = tdest[0] - torg[0];
   ydo = tdest[1] - torg[1];
@@ -3574,8 +3638,6 @@ void findcircumcenter(struct mesh *m, struct behavior *b,
     /*   reasonably accurate) result, avoiding any possibility of   */
     /*   division by zero.                                          */
     denominator = 0.5 / counterclockwise(m, b, tdest, tapex, torg);
-    /* Don't count the above as an orientation test. */
-    m->counterclockcount--;
   }
   dx = (yao * dodist - ydo * aodist) * denominator;
   dy = (xdo * aodist - xao * dodist) * denominator;
@@ -3662,11 +3724,17 @@ void triangleinit(struct mesh *m)
   m->samples = 1;         /* Point location should take at least one sample. */
   m->checksegments = 0;   /* There are no segments in the triangulation yet. */
   m->checkquality = 0;     /* The quality triangulation stage has not begun. */
-  m->incirclecount = m->counterclockcount = 0;
-  m->circumcentercount = 0;
-  randomseed = 1;
+  m->randomseed = 1;
+  m->fault = 0;                                    /* No error has been found. */
+  /* Nothing has been allocated yet. */
+  m->dummytri = m->dummytribase = (triangle *) NULL;
+  m->dummysub = m->dummysubbase = (subseg *) NULL;
+  m->sortarray = (vertex *) NULL;
+  m->regiontris = (struct otri *) NULL;
+  m->triblocks = (struct triblock *) NULL;
+  m->triblockcount = 0;
 
-  exactinit();                     /* Initialize exact arithmetic constants. */
+  exactinit();                 /* Prepare the FPU for exact arithmetic. */
 }
 
 /*****************************************************************************/
@@ -3677,13 +3745,16 @@ void triangleinit(struct mesh *m)
 /*  is a bad random number generator, but good enough for most randomized    */
 /*  geometric algorithms.                                                    */
 /*                                                                           */
+/*  MODIFICATION: the seed is kept in the mesh, not in a global variable, so */
+/*  that concurrent calls to triangulate() do not disturb each other.        */
+/*                                                                           */
 /*****************************************************************************/
 
-unsigned long randomnation(unsigned int choices)
+unsigned long randomnation(struct mesh *m, unsigned int choices)
 
 {
-  randomseed = (randomseed * 1366l + 150889l) % 714025l;
-  return randomseed / (714025l / choices + 1);
+  m->randomseed = (m->randomseed * 1366l + 150889l) % 714025l;
+  return m->randomseed / (714025l / choices + 1);
 }
 
 /********* Mesh quality testing routines begin here                  *********/
@@ -3704,12 +3775,85 @@ unsigned long randomnation(unsigned int choices)
 
 #ifndef CDT_ONLY
 
+/*****************************************************************************/
+/*                                                                           */
+/*  queueexponentslow()   `length' is approximately squareroot(2.0) to what  */
+/*                        exponent?  (The original's way of finding out.)    */
+/*                                                                           */
+/*****************************************************************************/
+
+int queueexponentslow(REAL length)
+
+{
+  REAL multiplier;
+  int exponent, expincrement;
+
+  /* `length' is approximately 2.0 to what exponent?  The following code */
+  /*   determines the answer in time logarithmic in the exponent.        */
+  exponent = 0;
+  while (length > 2.0) {
+    /* Find an approximation by repeated squaring of two. */
+    expincrement = 1;
+    multiplier = 0.5;
+    while (length * multiplier * multiplier > 1.0) {
+      expincrement *= 2;
+      multiplier *= multiplier;
+    }
+    /* Reduce the value of `length', then iterate if necessary. */
+    exponent += expincrement;
+    length *= multiplier;
+  }
+  /* `length' is approximately squareroot(2.0) to what exponent? */
+  return 2 * exponent + (length > SQUAREROOTTWO);
+}
+
+/*****************************************************************************/
+/*                                                                           */
+/*  queueexponent()   `length' is approximately squareroot(2.0) to what      */
+/*                    exponent?                                              */
+/*                                                                           */
+/*  MODIFICATION: all that queueexponentslow() does to a finite number of at */
+/*  least 1.0 is to halve it until it is in (1, 2], counting the halvings,   */
+/*  which is to read off the number's binary exponent:  one less for a power */
+/*  of two, which ends up as 2 and not as 1.  The count is doubled, and one  */
+/*  is added if what is left is more than the square root of two.  This     */
+/*  reads the exponent from the bits of an IEEE 754 double, and leaves other */
+/*  numbers to the original's loop.  The answer is the same.                 */
+/*                                                                           */
+/*****************************************************************************/
+
+int queueexponent(REAL length)
+
+{
+#ifndef SINGLE
+  uint64_t bits, fraction;
+  int exponent;
+  double reduced;
+
+  if (length >= 1.0) {
+    memcpy(&bits, &length, sizeof(bits));
+    exponent = (int) (bits >> 52) - 1023;
+    if (exponent < 1024) {                   /* Neither infinity nor NaN. */
+      fraction = bits & (((uint64_t) 1 << 52) - 1);
+      if (fraction == 0) {
+        /* A power of two.  One itself is not halved at all. */
+        return (exponent > 0) ? 2 * exponent - 1 : 0;
+      }
+      bits = fraction | ((uint64_t) 1023 << 52);
+      memcpy(&reduced, &bits, sizeof(reduced));
+      return 2 * exponent + (reduced > SQUAREROOTTWO);
+    }
+  }
+#endif /* not SINGLE */
+  return queueexponentslow(length);
+}
+
 void enqueuebadtriang(struct mesh *m, struct behavior *b,
                       struct badtriang *badtri)
 
 {
-  REAL length, multiplier;
-  int exponent, expincrement;
+  REAL length;
+  int exponent;
   int queuenumber;
   int posexponent;
   int i;
@@ -3733,23 +3877,8 @@ void enqueuebadtriang(struct mesh *m, struct behavior *b,
     length = 1.0 / badtri->key;
     posexponent = 0;
   }
-  /* `length' is approximately 2.0 to what exponent?  The following code */
-  /*   determines the answer in time logarithmic in the exponent.        */
-  exponent = 0;
-  while (length > 2.0) {
-    /* Find an approximation by repeated squaring of two. */
-    expincrement = 1;
-    multiplier = 0.5;
-    while (length * multiplier * multiplier > 1.0) {
-      expincrement *= 2;
-      multiplier *= multiplier;
-    }
-    /* Reduce the value of `length', then iterate if necessary. */
-    exponent += expincrement;
-    length *= multiplier;
-  }
   /* `length' is approximately squareroot(2.0) to what exponent? */
-  exponent = 2.0 * exponent + (length > SQUAREROOTTWO);
+  exponent = queueexponent(length);
   /* `exponent' is now in the range 0...2047 for IEEE double precision.   */
   /*   Choose a queue in the range 0...4095.  The shortest edges have the */
   /*   highest priority (queue 4095).                                     */
@@ -3757,6 +3886,17 @@ void enqueuebadtriang(struct mesh *m, struct behavior *b,
     queuenumber = 2047 - exponent;
   } else {
     queuenumber = 2048 + exponent;
+  }
+  /* MODIFICATION: a key of zero or infinity (an edge too short or too long */
+  /*   for its length to be squared) yields a queue number outside that     */
+  /*   range, with which the original wrote outside its arrays.  Note the   */
+  /*   fault, which enforcequality() reports before it splits another       */
+  /*   triangle, and use the nearest queue in the meantime.                 */
+  if ((queuenumber < 0) || (queuenumber > 4095)) {
+    if (m->fault == 0) {
+      m->fault = TRIANGLE_EDEGENERATEEDGE;
+    }
+    queuenumber = (queuenumber < 0) ? 0 : 4095;
   }
 
   /* Are we inserting into an empty queue? */
@@ -4465,7 +4605,7 @@ enum locateresult locate(struct mesh *m, struct behavior *b,
     /* Choose `samplesleft' randomly sampled triangles in this block. */
     do {
       sampletri.tri = (triangle *) (firsttri +
-                                    (randomnation((unsigned int) population) *
+                                    (randomnation(m, (unsigned int) population) *
                                      m->triangles.itembytes));
       if (!deadtri(sampletri.tri)) {
         org(sampletri, torg);
@@ -5845,7 +5985,7 @@ void undovertex(struct mesh *m, struct behavior *b)
 /*                                                                           */
 /*****************************************************************************/
 
-void vertexsort(vertex *sortarray, int arraysize)
+void vertexsort(struct mesh *m, vertex *sortarray, int arraysize)
 
 {
   int left, right;
@@ -5865,7 +6005,7 @@ void vertexsort(vertex *sortarray, int arraysize)
     return;
   }
   /* Choose a random pivot to split the array. */
-  pivot = (int) randomnation((unsigned int) arraysize);
+  pivot = (int) randomnation(m, (unsigned int) arraysize);
   pivotx = sortarray[pivot][0];
   pivoty = sortarray[pivot][1];
   /* Split the array. */
@@ -5893,11 +6033,11 @@ void vertexsort(vertex *sortarray, int arraysize)
   }
   if (left > 1) {
     /* Recursively sort the left subset. */
-    vertexsort(sortarray, left);
+    vertexsort(m, sortarray, left);
   }
   if (right < arraysize - 2) {
     /* Recursively sort the right subset. */
-    vertexsort(&sortarray[right + 1], arraysize - right - 1);
+    vertexsort(m, &sortarray[right + 1], arraysize - right - 1);
   }
 }
 
@@ -5913,7 +6053,8 @@ void vertexsort(vertex *sortarray, int arraysize)
 /*                                                                           */
 /*****************************************************************************/
 
-void vertexmedian(vertex *sortarray, int arraysize, int median, int axis)
+void vertexmedian(struct mesh *m, vertex *sortarray, int arraysize, int median,
+                  int axis)
 
 {
   int left, right;
@@ -5933,7 +6074,7 @@ void vertexmedian(vertex *sortarray, int arraysize, int median, int axis)
     return;
   }
   /* Choose a random pivot to split the array. */
-  pivot = (int) randomnation((unsigned int) arraysize);
+  pivot = (int) randomnation(m, (unsigned int) arraysize);
   pivot1 = sortarray[pivot][axis];
   pivot2 = sortarray[pivot][1 - axis];
   /* Split the array. */
@@ -5963,11 +6104,11 @@ void vertexmedian(vertex *sortarray, int arraysize, int median, int axis)
   /*   conditionals is true.                             */
   if (left > median) {
     /* Recursively shuffle the left subset. */
-    vertexmedian(sortarray, left, median, axis);
+    vertexmedian(m, sortarray, left, median, axis);
   }
   if (right < median - 1) {
     /* Recursively shuffle the right subset. */
-    vertexmedian(&sortarray[right + 1], arraysize - right - 1,
+    vertexmedian(m, &sortarray[right + 1], arraysize - right - 1,
                  median - right - 1, axis);
   }
 }
@@ -5983,7 +6124,8 @@ void vertexmedian(vertex *sortarray, int arraysize, int median, int axis)
 /*                                                                           */
 /*****************************************************************************/
 
-void alternateaxes(vertex *sortarray, int arraysize, int axis)
+void alternateaxes(struct mesh *m, vertex *sortarray, int arraysize,
+                   int axis)
 
 {
   int divider;
@@ -5995,13 +6137,13 @@ void alternateaxes(vertex *sortarray, int arraysize, int axis)
     axis = 0;
   }
   /* Partition with a horizontal or vertical cut. */
-  vertexmedian(sortarray, arraysize, divider, axis);
+  vertexmedian(m, sortarray, arraysize, divider, axis);
   /* Recursively partition the subsets with a cross cut. */
   if (arraysize - divider >= 2) {
     if (divider >= 2) {
-      alternateaxes(sortarray, divider, 1 - axis);
+      alternateaxes(m, sortarray, divider, 1 - axis);
     }
-    alternateaxes(&sortarray[divider], arraysize - divider, 1 - axis);
+    alternateaxes(m, &sortarray[divider], arraysize - divider, 1 - axis);
   }
 }
 
@@ -6577,14 +6719,16 @@ long divconqdelaunay(struct mesh *m, struct behavior *b)
     printf("  Sorting vertices.\n");
   }
 
-  /* Allocate an array of pointers to vertices for sorting. */
-  sortarray = (vertex *) trimalloc(m->invertices * (int) sizeof(vertex));
+  /* Allocate an array of pointers to vertices for sorting.  (Recorded in */
+  /*   the mesh, so that it is freed if an error intervenes.)             */
+  sortarray = (vertex *) trimalloc((size_t) m->invertices * sizeof(vertex));
+  m->sortarray = sortarray;
   traversalinit(&m->vertices);
   for (i = 0; i < m->invertices; i++) {
     sortarray[i] = vertextraverse(m);
   }
   /* Sort the vertices. */
-  vertexsort(sortarray, m->invertices);
+  vertexsort(m, sortarray, m->invertices);
   /* Discard duplicate vertices, which can really mess up the algorithm. */
   i = 0;
   for (j = 1; j < m->invertices; j++) {
@@ -6603,14 +6747,20 @@ long divconqdelaunay(struct mesh *m, struct behavior *b)
     }
   }
   i++;
+  /* MODIFICATION: a single distinct vertex cannot be divided.  The         */
+  /*   original recursed here until the stack overflowed.                  */
+  if (i < 2) {
+    printf("Error:  All input vertices are at the same location.\n");
+    triexit(TRIANGLE_EIDENTICAL);
+  }
   if (b->dwyer) {
     /* Re-sort the array of vertices to accommodate alternating cuts. */
     divider = i >> 1;
     if (i - divider >= 2) {
       if (divider >= 2) {
-        alternateaxes(sortarray, divider, 1);
+        alternateaxes(m, sortarray, divider, 1);
       }
-      alternateaxes(&sortarray[divider], i - divider, 1);
+      alternateaxes(m, &sortarray[divider], i - divider, 1);
     }
   }
 
@@ -6621,6 +6771,7 @@ long divconqdelaunay(struct mesh *m, struct behavior *b)
   /* Form the Delaunay triangulation. */
   divconqrecurse(m, b, sortarray, i, 0, &hullleft, &hullright);
   trifree((VOID *) sortarray);
+  m->sortarray = (vertex *) NULL;
 
   return removeghosts(m, b, &hullleft);
 }
@@ -7392,7 +7543,11 @@ void formskeleton(struct mesh *m, struct behavior *b, int *segmentlist,
   } else {
     m->insegments = 0;
   }
-  if (b->convex || !b->poly) {
+  /* MODIFICATION: if the input vertices are collinear, there is no         */
+  /*   triangulation and no hull to enclose.  The original has this check   */
+  /*   only on the PSLG path above; without it, markhull() dereferences a   */
+  /*   NULL vertex.                                                         */
+  if ((b->convex || !b->poly) && (m->triangles.items > 0)) {
     /* Enclose the convex hull with subsegments. */
     if (b->verbose) {
       printf("  Enclosing convex hull with segments.\n");
@@ -7825,8 +7980,10 @@ void carveholes(struct mesh *m, struct behavior *b, REAL *holelist, int holes,
 
   if (regions > 0) {
     /* Allocate storage for the triangles in which region points fall. */
-    regiontris = (struct otri *) trimalloc(regions *
-                                           (int) sizeof(struct otri));
+    regiontris = (struct otri *) trimalloc((size_t) regions *
+                                           sizeof(struct otri));
+    /* Recorded in the mesh, so that it is freed if an error intervenes. */
+    m->regiontris = regiontris;
   } else {
     regiontris = (struct otri *) NULL;
   }
@@ -7966,6 +8123,7 @@ void carveholes(struct mesh *m, struct behavior *b, REAL *holelist, int holes,
   }
   if (regions > 0) {
     trifree((VOID *) regiontris);
+    m->regiontris = (struct otri *) NULL;
   }
 }
 
@@ -8211,7 +8369,7 @@ void splitencsegs(struct mesh *m, struct behavior *b, int triflaws)
           printf("  can be accommodated by the finite precision of\n");
           printf("  floating point arithmetic.\n");
           precisionerror();
-          triexit(1);
+          triexit(TRIANGLE_EPRECISION);
         }
         /* Insert the splitting vertex.  This should always succeed. */
         success = insertvertex(m, b, newvertex, &enctri, &currentenc,
@@ -8398,6 +8556,23 @@ void splittriangle(struct mesh *m, struct behavior *b,
 
 #ifndef CDT_ONLY
 
+/*****************************************************************************/
+/*                                                                           */
+/*  reportfault()   End the triangulation if enqueuebadtriang() has noted a  */
+/*                  fault.  (MODIFICATION: new.)                             */
+/*                                                                           */
+/*****************************************************************************/
+
+void reportfault(struct mesh *m)
+
+{
+  if (m->fault != 0) {
+    printf("Error:  Quality refinement met a triangle edge of zero or\n");
+    printf("  infinite length.  Two mesh vertices coincide.\n");
+    triexit(m->fault);
+  }
+}
+
 void enforcequality(struct mesh *m, struct behavior *b)
 
 {
@@ -8443,8 +8618,16 @@ void enforcequality(struct mesh *m, struct behavior *b)
       printf("  Splitting bad triangles.\n");
     }
     while ((m->badtriangles.items > 0) && (m->steinerleft != 0)) {
+      /* MODIFICATION: report a fault noted by enqueuebadtriang(). */
+      reportfault(m);
       /* Fix one bad triangle by inserting a vertex at its circumcenter. */
       badtri = dequeuebadtriang(m);
+      if (badtri == (struct badtriang *) NULL) {
+        /* MODIFICATION: the original went on to dereference NULL. */
+        printf("Internal error in enforcequality():\n");
+        printf("  The bad triangle queues are empty, but the pool is not.\n");
+        internalerror();
+      }
       splittriangle(m, b, badtri);
       if (m->badsubsegs.items > 0) {
         /* Put bad triangle back in queue for another try later. */
@@ -8457,6 +8640,7 @@ void enforcequality(struct mesh *m, struct behavior *b)
         pooldealloc(&m->badtriangles, (VOID *) badtri);
       }
     }
+    reportfault(m);
   }
 }
 
@@ -8495,7 +8679,7 @@ void transfernodes(struct mesh *m, struct behavior *b, REAL *pointlist,
   m->readnodefile = 0;
   if (m->invertices < 3) {
     printf("Error:  Input must have at least three input vertices.\n");
-    triexit(1);
+    triexit(TRIANGLE_ETOOFEWVERTICES);
   }
   initializevertexpool(m, b);
 
@@ -8519,6 +8703,14 @@ void transfernodes(struct mesh *m, struct behavior *b, REAL *pointlist,
       setvertexmark(vertexloop, 0);
     }
     setvertextype(vertexloop, INPUTVERTEX);
+    if (b->poly) {
+      /* MODIFICATION: start with no triangle.  makevertexmap() gives one to */
+      /*   every vertex in the triangulation, but a duplicate vertex is left */
+      /*   out of it, and insertsegment() read this pointer without its      */
+      /*   ever having been set.  NULL makes it find the vertex by point     */
+      /*   location.                                                         */
+      setvertex2tri(vertexloop, (triangle) NULL);
+    }
     /* Determine the smallest and largest x and y coordinates. */
     if (i == 0) {
       m->xmin = m->xmax = x;
@@ -8540,49 +8732,27 @@ void transfernodes(struct mesh *m, struct behavior *b, REAL *pointlist,
 /*  To save memory, the vertex numbers are written over the boundary markers */
 /*  after the vertices are written to a file.                                */
 /*                                                                           */
+/*  MODIFICATION: this and the other write routines no longer allocate the   */
+/*  output arrays.  triangulate() allocates every array first, so that a     */
+/*  failure to allocate one leaves the caller's structure untouched.         */
+/*                                                                           */
 /*****************************************************************************/
 
 
-void writenodes(struct mesh *m, struct behavior *b, REAL **pointlist,
-                REAL **pointattriblist, int **pointmarkerlist)
+void writenodes(struct mesh *m, struct behavior *b, REAL *plist,
+                REAL *palist, int *pmlist)
 
 
 {
-  REAL *plist;
-  REAL *palist;
-  int *pmlist;
   int coordindex;
   int attribindex;
   vertex vertexloop;
-  long outvertices;
   int vertexnumber;
   int i;
-
-  if (b->jettison) {
-    outvertices = m->vertices.items - m->undeads;
-  } else {
-    outvertices = m->vertices.items;
-  }
 
   if (!b->quiet) {
     printf("Writing vertices.\n");
   }
-  /* Allocate memory for output vertices if necessary. */
-  if (*pointlist == (REAL *) NULL) {
-    *pointlist = (REAL *) trimalloc((int) (outvertices * 2 * sizeof(REAL)));
-  }
-  /* Allocate memory for output vertex attributes if necessary. */
-  if ((m->nextras > 0) && (*pointattriblist == (REAL *) NULL)) {
-    *pointattriblist = (REAL *) trimalloc((int) (outvertices * m->nextras *
-                                                 sizeof(REAL)));
-  }
-  /* Allocate memory for output vertex markers if necessary. */
-  if (!b->nobound && (*pointmarkerlist == (int *) NULL)) {
-    *pointmarkerlist = (int *) trimalloc((int) (outvertices * sizeof(int)));
-  }
-  plist = *pointlist;
-  palist = *pointattriblist;
-  pmlist = *pointmarkerlist;
   coordindex = 0;
   attribindex = 0;
 
@@ -8647,12 +8817,10 @@ void numbernodes(struct mesh *m, struct behavior *b)
 
 
 void writeelements(struct mesh *m, struct behavior *b,
-                   int **trianglelist, REAL **triangleattriblist)
+                   int *tlist, REAL *talist)
 
 
 {
-  int *tlist;
-  REAL *talist;
   int vertexindex;
   int attribindex;
   struct otri triangleloop;
@@ -8663,19 +8831,6 @@ void writeelements(struct mesh *m, struct behavior *b,
   if (!b->quiet) {
     printf("Writing triangles.\n");
   }
-  /* Allocate memory for output triangles if necessary. */
-  if (*trianglelist == (int *) NULL) {
-    *trianglelist = (int *) trimalloc((int) (m->triangles.items * 3 *
-                                             sizeof(int)));
-  }
-  /* Allocate memory for output triangle attributes if necessary. */
-  if ((m->eextras > 0) && (*triangleattriblist == (REAL *) NULL)) {
-    *triangleattriblist = (REAL *) trimalloc((int) (m->triangles.items *
-                                                    m->eextras *
-                                                    sizeof(REAL)));
-  }
-  tlist = *trianglelist;
-  talist = *triangleattriblist;
   vertexindex = 0;
   attribindex = 0;
 
@@ -8709,12 +8864,10 @@ void writeelements(struct mesh *m, struct behavior *b,
 
 
 void writepoly(struct mesh *m, struct behavior *b,
-               int **segmentlist, int **segmentmarkerlist)
+               int *slist, int *smlist)
 
 
 {
-  int *slist;
-  int *smlist;
   int index;
   struct osub subsegloop;
   vertex endpoint1, endpoint2;
@@ -8723,18 +8876,6 @@ void writepoly(struct mesh *m, struct behavior *b,
   if (!b->quiet) {
     printf("Writing segments.\n");
   }
-  /* Allocate memory for output segments if necessary. */
-  if (*segmentlist == (int *) NULL) {
-    *segmentlist = (int *) trimalloc((int) (m->subsegs.items * 2 *
-                                            sizeof(int)));
-  }
-  /* Allocate memory for output segment markers if necessary. */
-  if (!b->nobound && (*segmentmarkerlist == (int *) NULL)) {
-    *segmentmarkerlist = (int *) trimalloc((int) (m->subsegs.items *
-                                                  sizeof(int)));
-  }
-  slist = *segmentlist;
-  smlist = *segmentmarkerlist;
   index = 0;
 
   traversalinit(&m->subsegs);
@@ -8760,55 +8901,149 @@ void writepoly(struct mesh *m, struct behavior *b,
 
 /*****************************************************************************/
 /*                                                                           */
+/*  maketriblocks()   Make a table of the blocks of the triangle pool, by    */
+/*                    address, for triblockorder().  (MODIFICATION: new.)    */
+/*                                                                           */
+/*  writeedges() lists each interior edge from whichever of its two          */
+/*  triangles comes first.  The original compared their addresses, so the    */
+/*  order of the edge list, and which endpoint of an edge came first,        */
+/*  depended on where malloc() put the pool's blocks.  Comparing positions   */
+/*  in the pool instead makes the output the same from run to run.  It is    */
+/*  the output the original gives when each block lies above the one before. */
+/*                                                                           */
+/*****************************************************************************/
+
+int triblockcompare(const void *a, const void *b)
+
+{
+  uintptr_t x, y;
+
+  x = ((const struct triblock *) a)->start;
+  y = ((const struct triblock *) b)->start;
+  return (x > y) - (x < y);
+}
+
+void maketriblocks(struct mesh *m)
+
+{
+  VOID **block;
+  uintptr_t alignptr;
+  int items;
+  int count;
+
+  count = 0;
+  for (block = m->triangles.firstblock; block != (VOID **) NULL;
+       block = (VOID **) *block) {
+    count++;
+  }
+  m->triblocks = (struct triblock *)
+    trimalloc((size_t) count * sizeof(struct triblock));
+  m->triblockcount = count;
+
+  count = 0;
+  items = m->triangles.itemsfirstblock;
+  for (block = m->triangles.firstblock; block != (VOID **) NULL;
+       block = (VOID **) *block) {
+    /* Find the first item in the block, as traverse() does. */
+    alignptr = (uintptr_t) (block + 1);
+    m->triblocks[count].start = alignptr + (uintptr_t) m->triangles.alignbytes -
+                                (alignptr % (uintptr_t) m->triangles.alignbytes);
+    m->triblocks[count].end = m->triblocks[count].start +
+                              (uintptr_t) items * m->triangles.itembytes;
+    m->triblocks[count].order = count;
+    count++;
+    items = m->triangles.itemsperblock;
+  }
+  qsort(m->triblocks, (size_t) count, sizeof(struct triblock),
+        triblockcompare);
+}
+
+/*****************************************************************************/
+/*                                                                           */
+/*  triblockfind()   Find the block of the triangle pool that holds a        */
+/*                   triangle.  (MODIFICATION: new.)                         */
+/*                                                                           */
+/*****************************************************************************/
+
+struct triblock *triblockfind(struct mesh *m, triangle *tri)
+
+{
+  uintptr_t address;
+  int low, high, middle;
+
+  address = (uintptr_t) tri;
+  low = 0;
+  high = m->triblockcount - 1;
+  /* Find the last block that starts at or below the triangle. */
+  while (low < high) {
+    middle = low + (high - low + 1) / 2;
+    if (m->triblocks[middle].start <= address) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return &m->triblocks[low];
+}
+
+/*****************************************************************************/
+/*                                                                           */
 /*  writeedges()   Write the edges to an .edge file.                         */
 /*                                                                           */
 /*****************************************************************************/
 
 
 void writeedges(struct mesh *m, struct behavior *b,
-                int **edgelist, int **edgemarkerlist)
+                int *elist, int *emlist)
 
 
 {
-  int *elist;
-  int *emlist;
   int index;
   struct otri triangleloop, trisym;
   struct osub checkmark;
+  struct triblock *block;
   vertex p1, p2;
   long edgenumber;
+  int first;
   triangle ptr;                         /* Temporary variable used by sym(). */
   subseg sptr;                      /* Temporary variable used by tspivot(). */
 
   if (!b->quiet) {
     printf("Writing edges.\n");
   }
-  /* Allocate memory for edges if necessary. */
-  if (*edgelist == (int *) NULL) {
-    *edgelist = (int *) trimalloc((int) (m->edges * 2 * sizeof(int)));
-  }
-  /* Allocate memory for edge markers if necessary. */
-  if (!b->nobound && (*edgemarkerlist == (int *) NULL)) {
-    *edgemarkerlist = (int *) trimalloc((int) (m->edges * sizeof(int)));
-  }
-  elist = *edgelist;
-  emlist = *edgemarkerlist;
   index = 0;
 
   traversalinit(&m->triangles);
   triangleloop.tri = triangletraverse(m);
   edgenumber = b->firstnumber;
+  block = (struct triblock *) NULL;
   /* To loop over the set of edges, loop over all triangles, and look at   */
   /*   the three edges of each triangle.  If there isn't another triangle  */
   /*   adjacent to the edge, operate on the edge.  If there is another     */
   /*   adjacent triangle, operate on the edge only if the current triangle */
-  /*   has a smaller pointer than its neighbor.  This way, each edge is    */
-  /*   considered only once.                                               */
+  /*   comes first in the pool.  This way, each edge is considered only    */
+  /*   once.                                                               */
   while (triangleloop.tri != (triangle *) NULL) {
+    /* Keep track of the block that holds the current triangle. */
+    if ((block == (struct triblock *) NULL) ||
+        ((uintptr_t) triangleloop.tri < block->start) ||
+        ((uintptr_t) triangleloop.tri >= block->end)) {
+      block = triblockfind(m, triangleloop.tri);
+    }
     for (triangleloop.orient = 0; triangleloop.orient < 3;
          triangleloop.orient++) {
       sym(triangleloop, trisym);
-      if ((triangleloop.tri < trisym.tri) || (trisym.tri == m->dummytri)) {
+      if (trisym.tri == m->dummytri) {
+        first = 1;
+      } else if (((uintptr_t) trisym.tri >= block->start) &&
+                 ((uintptr_t) trisym.tri < block->end)) {
+        /* In the same block, the order of the addresses is the order of */
+        /*   the triangles.                                              */
+        first = triangleloop.tri < trisym.tri;
+      } else {
+        first = block->order < triblockfind(m, trisym.tri)->order;
+      }
+      if (first) {
         org(triangleloop, p1);
         dest(triangleloop, p2);
         elist[index++] = vertexmark(p1);
@@ -8838,11 +9073,10 @@ void writeedges(struct mesh *m, struct behavior *b,
 
 
 
-void writeneighbors(struct mesh *m, struct behavior *b, int **neighborlist)
+void writeneighbors(struct mesh *m, struct behavior *b, int *nlist)
 
 
 {
-  int *nlist;
   int index;
   struct otri triangleloop, trisym;
   long elementnumber;
@@ -8852,12 +9086,6 @@ void writeneighbors(struct mesh *m, struct behavior *b, int **neighborlist)
   if (!b->quiet) {
     printf("Writing neighbors.\n");
   }
-  /* Allocate memory for neighbors if necessary. */
-  if (*neighborlist == (int *) NULL) {
-    *neighborlist = (int *) trimalloc((int) (m->triangles.items * 3 *
-                                             sizeof(int)));
-  }
-  nlist = *neighborlist;
   index = 0;
 
   traversalinit(&m->triangles);
@@ -8894,16 +9122,132 @@ void writeneighbors(struct mesh *m, struct behavior *b, int **neighborlist)
 
 }
 
+/**                                                                         **/
+/**                                                                         **/
+/********* In-memory transfer and output routines end here            *********/
 
+/********* The library interface begins here                         *********/
+/**                                                                         **/
+/**                                                                         **/
+
+/* MODIFICATION: the state of one call to triangulate().  It lives on the    */
+/*   heap, not in triangulate()'s stack frame, so that nothing triangulate() */
+/*   reads after a longjmp() is a local variable changed since setjmp().     */
+
+struct triangulation {
+  struct mesh m;
+  struct behavior b;
+  struct triangulateio out;     /* The caller's `out', as it is filled in. */
+  VOID *allocated[10];          /* Output arrays allocated by this call. */
+  int allocations;
+};
 
 /*****************************************************************************/
 /*                                                                           */
-/*  triangulate()   Gosh, do everything.                                     */
+/*  outputarray()   The array to write `count' items of `size' bytes to.     */
+/*                  (MODIFICATION: new.)                                     */
+/*                                                                           */
+/*  The caller's array if it supplied one, and otherwise a new one, which is */
+/*  freed again if the triangulation fails.                                  */
+/*                                                                           */
+/*****************************************************************************/
+
+VOID *outputarray(struct triangulation *t, VOID *existing, long count,
+                  size_t size)
+
+{
+  VOID *array;
+
+  if (existing != (VOID *) NULL) {
+    return existing;
+  }
+  /* Even an empty array gets a pointer of its own, as malloc(0) gives on */
+  /*   Windows.                                                           */
+  array = trimalloc(count > 0 ? (size_t) count * size : 1);
+  t->allocated[t->allocations++] = array;
+  return array;
+}
+
+/*****************************************************************************/
+/*                                                                           */
+/*  validateinput()   Check the parts of the input that the switches will    */
+/*                    read.  (MODIFICATION: new.)                            */
+/*                                                                           */
+/*  The original read whatever it was given, so NULL arrays, negative        */
+/*  counts, and coordinates that are not numbers led to crashes or worse.    */
+/*                                                                           */
+/*****************************************************************************/
+
+void invalidinput(char *message)
+
+{
+  printf("Error:  %s.\n", message);
+  triexit(TRIANGLE_EINVALIDINPUT);
+}
+
+void validateinput(struct behavior *b, struct triangulateio *in)
+
+{
+  int i;
+
+  if (in->numberofpointattributes < 0) {
+    invalidinput("numberofpointattributes is negative");
+  }
+  if (in->numberofpoints < 0) {
+    invalidinput("numberofpoints is negative");
+  }
+  if (in->numberofpoints < 3) {
+    printf("Error:  Input must have at least three input vertices.\n");
+    triexit(TRIANGLE_ETOOFEWVERTICES);
+  }
+  if (in->pointlist == (REAL *) NULL) {
+    invalidinput("pointlist is NULL");
+  }
+  if ((in->numberofpointattributes > 0) &&
+      (in->pointattributelist == (REAL *) NULL)) {
+    invalidinput("pointattributelist is NULL");
+  }
+  if (b->poly) {
+    if ((in->numberofsegments < 0) ||
+        ((in->numberofsegments > 0) && (in->segmentlist == (int *) NULL))) {
+      invalidinput("segmentlist is NULL or numberofsegments is negative");
+    }
+    if (b->noholes) {
+      /* The count is still reported back, but the holes are not read. */
+      if (in->numberofholes < 0) {
+        invalidinput("numberofholes is negative");
+      }
+    } else if ((in->numberofholes < 0) ||
+               ((in->numberofholes > 0) && (in->holelist == (REAL *) NULL))) {
+      invalidinput("holelist is NULL or numberofholes is negative");
+    }
+    if ((in->numberofregions < 0) ||
+        ((in->numberofregions > 0) && (in->regionlist == (REAL *) NULL))) {
+      invalidinput("regionlist is NULL or numberofregions is negative");
+    }
+  }
+  /* Twice the number of vertices, a bound on the number of triangles     */
+  /*   before refinement, must be an int.                                 */
+  if (in->numberofpoints > INT_MAX / 2) {
+    invalidinput("too many points");
+  }
+  for (i = 0; i < 2 * in->numberofpoints; i++) {
+    /* A number minus itself is zero unless it is infinite or NaN. */
+    if (in->pointlist[i] - in->pointlist[i] != 0.0) {
+      printf("Error:  Input contains a NaN or infinite coordinate.\n");
+      triexit(TRIANGLE_ENONFINITE);
+    }
+  }
+}
+
+/*****************************************************************************/
+/*                                                                           */
+/*  triangulatemesh()   Do everything that triangulate() promises.           */
 /*                                                                           */
 /*  The sequence is roughly as follows.  Many of these steps can be skipped, */
 /*  depending on the command line switches.                                  */
 /*                                                                           */
-/*  - Initialize constants and parse the switch string.                      */
+/*  - Parse the switch string and check the input.                           */
 /*  - Transfer and triangulate the input vertices.                           */
 /*  - Insert the PSLG segments (-p), and possibly segments on the convex     */
 /*      hull (-c).                                                           */
@@ -8913,20 +9257,24 @@ void writeneighbors(struct mesh *m, struct behavior *b, int **neighborlist)
 /*  - Enforce the constraints on minimum angle (-q) and maximum area (-a).   */
 /*      Also enforce the conforming Delaunay property (-q and -a).           */
 /*  - Compute the number of edges in the resulting mesh.                     */
-/*  - Transfer the requested output arrays to the caller.                    */
+/*  - Allocate the requested output arrays, then fill them in.               */
+/*                                                                           */
+/*  Any error ends it with triexit().                                        */
 /*                                                                           */
 /*****************************************************************************/
 
-
-void triangulate(char *triswitches, struct triangulateio *in,
-                 struct triangulateio *out, struct triangulateio *vorout)
-
+void triangulatemesh(struct triangulation *t, char *triswitches,
+                     struct triangulateio *in)
 
 {
-  struct mesh m;
-  struct behavior b;
+  struct mesh *m;
+  struct behavior *b;
+  struct triangulateio *out;
   REAL *holearray;                                        /* Array of holes. */
   REAL *regionarray;   /* Array of regional attributes and area constraints. */
+  long long edges;
+  long outvertices;
+  int writenodefile, writepolyfile;
 #ifndef NO_TIMER
   /* Variables for timing the performance of Triangle.  The types are */
   /*   defined in sys/time.h.                                         */
@@ -8934,30 +9282,32 @@ void triangulate(char *triswitches, struct triangulateio *in,
   struct timezone tz;
 #endif /* not NO_TIMER */
 
-  (void) vorout;                       /* Reserved for ABI compatibility. */
+  m = &t->m;
+  b = &t->b;
+  out = &t->out;
 
 #ifndef NO_TIMER
   gettimeofday(&tv0, &tz);
 #endif /* not NO_TIMER */
 
-  triangleinit(&m);
-  parsecommandline(1, &triswitches, &b);
-  m.steinerleft = b.steiner;
+  parsecommandline(1, &triswitches, b);
+  validateinput(b, in);
+  m->steinerleft = b->steiner;
 
-  transfernodes(&m, &b, in->pointlist, in->pointattributelist,
+  transfernodes(m, b, in->pointlist, in->pointattributelist,
                 in->pointmarkerlist, in->numberofpoints,
                 in->numberofpointattributes);
 
 #ifndef NO_TIMER
-  if (!b.quiet) {
+  if (!b->quiet) {
     gettimeofday(&tv1, &tz);
   }
 #endif /* not NO_TIMER */
 
-  m.hullsize = delaunay(&m, &b);                /* Triangulate the vertices. */
+  m->hullsize = delaunay(m, b);                 /* Triangulate the vertices. */
 
 #ifndef NO_TIMER
-  if (!b.quiet) {
+  if (!b->quiet) {
     gettimeofday(&tv2, &tz);
     printf("Delaunay");
     printf(" milliseconds:  %ld\n", 1000l * (tv2.tv_sec - tv1.tv_sec) +
@@ -8965,17 +9315,17 @@ void triangulate(char *triswitches, struct triangulateio *in,
   }
 #endif /* not NO_TIMER */
 
-  if (b.usesegments) {
-    m.checksegments = 1;                /* Segments will be introduced next. */
+  if (b->usesegments) {
+    m->checksegments = 1;               /* Segments will be introduced next. */
     /* Insert PSLG segments and/or convex hull segments. */
-    formskeleton(&m, &b, in->segmentlist,
+    formskeleton(m, b, in->segmentlist,
                  in->segmentmarkerlist, in->numberofsegments);
   }
 
 #ifndef NO_TIMER
-  if (!b.quiet) {
+  if (!b->quiet) {
     gettimeofday(&tv3, &tz);
-    if (b.usesegments) {
+    if (b->usesegments) {
       printf("Segment milliseconds:  %ld\n",
              1000l * (tv3.tv_sec - tv2.tv_sec) +
              (tv3.tv_usec - tv2.tv_usec) / 1000l);
@@ -8983,25 +9333,25 @@ void triangulate(char *triswitches, struct triangulateio *in,
   }
 #endif /* not NO_TIMER */
 
-  if (b.poly && (m.triangles.items > 0)) {
+  if (b->poly && (m->triangles.items > 0)) {
     holearray = in->holelist;
-    m.holes = in->numberofholes;
+    m->holes = in->numberofholes;
     regionarray = in->regionlist;
-    m.regions = in->numberofregions;
+    m->regions = in->numberofregions;
     /* Carve out holes and concavities. */
-    carveholes(&m, &b, holearray, m.holes, regionarray, m.regions);
+    carveholes(m, b, holearray, m->holes, regionarray, m->regions);
   } else {
     /* Without a PSLG, there can be no holes or regional attributes   */
     /*   or area constraints.  The following are set to zero to avoid */
     /*   an accidental free() later.                                  */
-    m.holes = 0;
-    m.regions = 0;
+    m->holes = 0;
+    m->regions = 0;
   }
 
 #ifndef NO_TIMER
-  if (!b.quiet) {
+  if (!b->quiet) {
     gettimeofday(&tv4, &tz);
-    if (b.poly) {
+    if (b->poly) {
       printf("Hole milliseconds:  %ld\n", 1000l * (tv4.tv_sec - tv3.tv_sec) +
              (tv4.tv_usec - tv3.tv_usec) / 1000l);
     }
@@ -9009,16 +9359,16 @@ void triangulate(char *triswitches, struct triangulateio *in,
 #endif /* not NO_TIMER */
 
 #ifndef CDT_ONLY
-  if (b.quality && (m.triangles.items > 0)) {
-    enforcequality(&m, &b);           /* Enforce angle and area constraints. */
+  if (b->quality && (m->triangles.items > 0)) {
+    enforcequality(m, b);             /* Enforce angle and area constraints. */
   }
 #endif /* not CDT_ONLY */
 
 #ifndef NO_TIMER
-  if (!b.quiet) {
+  if (!b->quiet) {
     gettimeofday(&tv5, &tz);
 #ifndef CDT_ONLY
-    if (b.quality) {
+    if (b->quality) {
       printf("Quality milliseconds:  %ld\n",
              1000l * (tv5.tv_sec - tv4.tv_sec) +
              (tv5.tv_usec - tv4.tv_usec) / 1000l);
@@ -9027,60 +9377,119 @@ void triangulate(char *triswitches, struct triangulateio *in,
   }
 #endif /* not NO_TIMER */
 
-  /* Calculate the number of edges. */
-  m.edges = (3l * m.triangles.items + m.hullsize) / 2l;
+  /* Calculate the number of edges.  (MODIFICATION: in 64 bits, and checked */
+  /*   against the range of the int that reports it.)                       */
+  edges = (3ll * m->triangles.items + m->hullsize) / 2ll;
+  if (edges > INT_MAX) {
+    printf("Internal error in triangulate():\n");
+    printf("  The mesh has too many edges for the output's counts.\n");
+    internalerror();
+  }
+  m->edges = (long) edges;
 
-  if (!b.quiet) {
+  if (!b->quiet) {
     printf("\n");
   }
 
-  if (b.jettison) {
-    out->numberofpoints = m.vertices.items - m.undeads;
+  if (b->jettison) {
+    outvertices = m->vertices.items - m->undeads;
   } else {
-    out->numberofpoints = m.vertices.items;
+    outvertices = m->vertices.items;
   }
-  out->numberofpointattributes = m.nextras;
-  out->numberoftriangles = m.triangles.items;
+  out->numberofpoints = outvertices;
+  out->numberofpointattributes = m->nextras;
+  out->numberoftriangles = m->triangles.items;
   out->numberofcorners = 3;
-  out->numberoftriangleattributes = m.eextras;
-  out->numberofedges = m.edges;
-  if (b.usesegments) {
-    out->numberofsegments = m.subsegs.items;
+  out->numberoftriangleattributes = m->eextras;
+  out->numberofedges = m->edges;
+  if (b->usesegments) {
+    out->numberofsegments = m->subsegs.items;
   } else {
-    out->numberofsegments = m.hullsize;
+    out->numberofsegments = m->hullsize;
   }
+
   /* If not using iteration numbers, don't write a .node file if one was */
   /*   read, because the original one would be overwritten!              */
-  if (b.nonodewritten || (b.noiterationnum && m.readnodefile)) {
-    if (!b.quiet) {
+  writenodefile = !(b->nonodewritten || (b->noiterationnum && m->readnodefile));
+  /* The -c switch (convex switch) causes a PSLG to be written */
+  /*   even if none was read.                                  */
+  /*   If not using iteration numbers, don't overwrite the .poly file. */
+  writepolyfile = (b->poly || b->convex) &&
+                  !(b->nopolywritten || b->noiterationnum);
+
+  /* MODIFICATION: find or allocate every output array before writing any, */
+  /*   so that a failure leaves the caller's structure as it was.          */
+  if (writenodefile) {
+    out->pointlist = (REAL *)
+      outputarray(t, (VOID *) out->pointlist, outvertices, 2 * sizeof(REAL));
+    if (m->nextras > 0) {
+      out->pointattributelist = (REAL *)
+        outputarray(t, (VOID *) out->pointattributelist, outvertices,
+                    m->nextras * sizeof(REAL));
+    }
+    if (!b->nobound) {
+      out->pointmarkerlist = (int *)
+        outputarray(t, (VOID *) out->pointmarkerlist, outvertices, sizeof(int));
+    }
+  }
+  if (!b->noelewritten) {
+    out->trianglelist = (int *)
+      outputarray(t, (VOID *) out->trianglelist, m->triangles.items, 3 * sizeof(int));
+    if (m->eextras > 0) {
+      out->triangleattributelist = (REAL *)
+        outputarray(t, (VOID *) out->triangleattributelist, m->triangles.items,
+                    m->eextras * sizeof(REAL));
+    }
+  }
+  if (writepolyfile) {
+    out->segmentlist = (int *)
+      outputarray(t, (VOID *) out->segmentlist, m->subsegs.items, 2 * sizeof(int));
+    if (!b->nobound) {
+      out->segmentmarkerlist = (int *)
+        outputarray(t, (VOID *) out->segmentmarkerlist, m->subsegs.items, sizeof(int));
+    }
+  }
+  if (b->edgesout) {
+    out->edgelist = (int *)
+      outputarray(t, (VOID *) out->edgelist, m->edges, 2 * sizeof(int));
+    if (!b->nobound) {
+      out->edgemarkerlist = (int *)
+        outputarray(t, (VOID *) out->edgemarkerlist, m->edges, sizeof(int));
+    }
+    maketriblocks(m);
+  }
+  if (b->neighbors) {
+    out->neighborlist = (int *)
+      outputarray(t, (VOID *) out->neighborlist, m->triangles.items, 3 * sizeof(int));
+  }
+
+  if (writenodefile) {
+    /* writenodes() numbers the vertices too. */
+    writenodes(m, b, out->pointlist, out->pointattributelist,
+               out->pointmarkerlist);
+  } else {
+    if (!b->quiet) {
       printf("NOT writing vertices.\n");
     }
-    numbernodes(&m, &b);         /* We must remember to number the vertices. */
-  } else {
-    /* writenodes() numbers the vertices too. */
-    writenodes(&m, &b, &out->pointlist, &out->pointattributelist,
-               &out->pointmarkerlist);
+    numbernodes(m, b);           /* We must remember to number the vertices. */
   }
-  if (b.noelewritten) {
-    if (!b.quiet) {
+  if (b->noelewritten) {
+    if (!b->quiet) {
       printf("NOT writing triangles.\n");
     }
   } else {
-    writeelements(&m, &b, &out->trianglelist, &out->triangleattributelist);
+    writeelements(m, b, out->trianglelist, out->triangleattributelist);
   }
-  /* The -c switch (convex switch) causes a PSLG to be written */
-  /*   even if none was read.                                  */
-  if (b.poly || b.convex) {
-    /* If not using iteration numbers, don't overwrite the .poly file. */
-    if (b.nopolywritten || b.noiterationnum) {
-      if (!b.quiet) {
+  if (b->poly || b->convex) {
+    if (!writepolyfile) {
+      if (!b->quiet) {
         printf("NOT writing segments.\n");
       }
     } else {
-      writepoly(&m, &b, &out->segmentlist, &out->segmentmarkerlist);
-      out->numberofholes = m.holes;
-      out->numberofregions = m.regions;
-      if (b.poly) {
+      writepoly(m, b, out->segmentlist, out->segmentmarkerlist);
+      out->numberofholes = m->holes;
+      out->numberofregions = m->regions;
+      if (b->poly) {
         out->holelist = in->holelist;
         out->regionlist = in->regionlist;
       } else {
@@ -9089,14 +9498,14 @@ void triangulate(char *triswitches, struct triangulateio *in,
       }
     }
   }
-  if (b.edgesout) {
-    writeedges(&m, &b, &out->edgelist, &out->edgemarkerlist);
+  if (b->edgesout) {
+    writeedges(m, b, out->edgelist, out->edgemarkerlist);
   }
-  if (b.neighbors) {
-    writeneighbors(&m, &b, &out->neighborlist);
+  if (b->neighbors) {
+    writeneighbors(m, b, out->neighborlist);
   }
 
-  if (!b.quiet) {
+  if (!b->quiet) {
 #ifndef NO_TIMER
     gettimeofday(&tv6, &tz);
     printf("\nOutput milliseconds:  %ld\n",
@@ -9108,7 +9517,107 @@ void triangulate(char *triswitches, struct triangulateio *in,
 #endif /* not NO_TIMER */
 
   }
-
-
-  triangledeinit(&m, &b);
 }
+
+/*****************************************************************************/
+/*                                                                           */
+/*  triangulate()   Gosh, do everything.                                     */
+/*                                                                           */
+/*  MODIFICATION: returns TRIANGLE_OK (zero) on success, and otherwise one   */
+/*  of the TRIANGLE_E codes declared in triangle.h, where the original ended */
+/*  the process or crashed.  On failure, `out' is left as it was and         */
+/*  everything this call allocated is freed.  `vorout' is never touched.     */
+/*                                                                           */
+/*****************************************************************************/
+
+int triangulate(char *triswitches, struct triangulateio *in,
+                struct triangulateio *out, struct triangulateio *vorout)
+
+{
+  struct triangulation *t;
+  jmp_buf errorjump;
+  jmp_buf *previousjump;
+  int status;
+  int i;
+
+  (void) vorout;                       /* Reserved for ABI compatibility. */
+
+  if ((triswitches == (char *) NULL) ||
+      (in == (struct triangulateio *) NULL) ||
+      (out == (struct triangulateio *) NULL)) {
+    return TRIANGLE_EINVALIDINPUT;
+  }
+  t = (struct triangulation *) malloc(sizeof(struct triangulation));
+  if (t == (struct triangulation *) NULL) {
+    return TRIANGLE_ENOMEMORY;
+  }
+  triangleinit(&t->m);
+  t->out = *out;
+  t->allocations = 0;
+
+  previousjump = trierrorjump;
+  trierrorjump = &errorjump;
+  if (setjmp(errorjump) == 0) {
+    triangulatemesh(t, triswitches, in);
+    status = TRIANGLE_OK;
+  } else {
+    status = trierrorstatus;
+  }
+  trierrorjump = previousjump;
+
+  if (status == TRIANGLE_OK) {
+    *out = t->out;
+  } else {
+    for (i = 0; i < t->allocations; i++) {
+      trifree(t->allocated[i]);
+    }
+  }
+  triangledeinit(&t->m, &t->b);
+  free(t);
+  return status;
+}
+
+/*****************************************************************************/
+/*                                                                           */
+/*  tristrerror()   Describe a status returned by triangulate().             */
+/*                  (MODIFICATION: new.)                                     */
+/*                                                                           */
+/*****************************************************************************/
+
+const char *tristrerror(int status)
+
+{
+  switch (status) {
+  case TRIANGLE_OK:
+    return "success";
+  case TRIANGLE_EMAXAREA:
+    return "maximum area must be greater than zero";
+  case TRIANGLE_ETOOFEWVERTICES:
+    return "input must have at least three input vertices";
+  case TRIANGLE_EINVALIDINPUT:
+    return "invalid input: a required argument or array is NULL, "
+           "a count is negative, or there are too many points";
+  case TRIANGLE_ENONFINITE:
+    return "input contains a NaN or infinite coordinate";
+  case TRIANGLE_EPRECISION:
+    return "ran out of precision: the mesh cannot be refined further with "
+           "double-precision arithmetic; try a larger minimum angle or "
+           "maximum area";
+  case TRIANGLE_EINTERNAL:
+    return "internal error";
+  case TRIANGLE_ENOMEMORY:
+    return "out of memory";
+  case TRIANGLE_EIDENTICAL:
+    return "all input vertices are at the same location";
+  case TRIANGLE_EDEGENERATEEDGE:
+    return "quality refinement met a triangle edge of zero or infinite "
+           "length: two mesh vertices coincide, as when several segments "
+           "cross at almost the same point";
+  default:
+    return "unknown status code";
+  }
+}
+
+/**                                                                         **/
+/**                                                                         **/
+/********* The library interface ends here                           *********/
