@@ -1,53 +1,67 @@
 # Building Triangle on Windows x64
 
-Install CMake 3.21 or later, Ninja, and the standalone Microsoft C++ Build
-Tools with **Desktop development with C++** and a Windows SDK. Put CMake and
-Ninja on `PATH` and run these commands from the repository root in an
-**x64 Native Tools Command Prompt** for the Build Tools.
+Install Visual Studio or the standalone Microsoft C++ Build Tools with
+**Desktop development with C++** and a Windows SDK. Run these commands from
+the repository root in a **Developer PowerShell** or **Developer Command
+Prompt**, which put MSBuild on `PATH`.
 
 ```text
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
+msbuild triangle.slnx -p:Configuration=Release -p:Platform=x64
+msbuild test\test.proj -p:Configuration=Release
 ```
 
-For a headless CI job, initialize the same x64 compiler and SDK environment
-with the Build Tools' `vcvars64.bat` in the command shell running CMake.
-Configure with `-DBUILD_TESTING=OFF` to build only the libraries.
+The first command builds the libraries and the test programs. The second
+builds them too if needed, then runs the tests. Use `-p:Configuration=Debug`
+for an unoptimized build with debug information. Visual Studio opens
+`triangle.slnx` as well. To build only the libraries, build their projects:
+`msbuild msvc\triangle.vcxproj` and `msbuild msvc\triangle-static.vcxproj`,
+with the same properties.
+
+For a headless CI job, run MSBuild by its full path, which needs no other
+environment. `vswhere`, which the Visual Studio installer puts in
+`%ProgramFiles(x86)%\Microsoft Visual Studio\Installer`, prints it:
+
+```text
+vswhere -latest -products * -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\amd64\MSBuild.exe
+```
 
 ## Build outputs
 
-| File in `build` | Purpose |
+| File in `build\Release` or `build\Debug` | Purpose |
 | --- | --- |
 | `triangle.dll` | Shared library |
 | `triangle.lib` | Import library for the DLL |
 | `triangle-static.lib` | Static library |
 
-The MSVC build uses `/fp:strict` to preserve the operations used by Triangle's
-exact predicates. It links the Microsoft runtime statically (`/MT` for
-Release and `/MTd` for Debug).
+The test programs are built into the same directory. The projects for the
+libraries are in `msvc`, those for the test programs in `test`, and the
+settings they share are in `msvc\Triangle.props`. The build uses `/fp:strict`
+to preserve the operations used by Triangle's exact predicates. It links the
+Microsoft runtime statically (`/MT` for Release and `/MTd` for Debug).
 
 ## Tests and reference meshes
 
-CTest runs the Unity tests, compares the golden meshes and predicate signs,
-checks the mesh contracts, and exercises triangulation and memory release
-through the DLL. The golden test compares all generated dumps with the
-baselines in `test\golden` after normalizing line endings.
+`test\test.proj` runs the Unity tests, compares the golden meshes and
+predicate signs, checks the mesh contracts, and exercises triangulation and
+memory release through the DLL. The golden test writes all dumps into
+`build\test\Release\golden-actual` (or `Debug`) and compares them with the
+baselines in `test\golden` after normalizing line endings. Every test runs
+even if an earlier one fails, and the build fails at the end if any did.
 
 Run both generators to refresh the baselines after an intentional output
 change, then review the Git diff.
 
 ```text
-.\build\golden_runner.exe test\golden
-.\build\predicate_oracle.exe test\golden
+.\build\Release\golden_runner.exe test\golden
+.\build\Release\predicate_oracle.exe test\golden
 ```
 
 `phase_runner.exe` generates intermediate meshes for inspection. Give it an
 existing output directory.
 
 ```text
-cmake -E make_directory build\phase-meshes
-.\build\phase_runner.exe build\phase-meshes
+mkdir build\phase-meshes
+.\build\Release\phase_runner.exe build\phase-meshes
 ```
 
 ## DLL consumers, including JNA
@@ -59,7 +73,7 @@ and `trifree`.
 Free Triangle-owned outputs through **the DLL's `trifree`**. Free caller-owned
 inputs through their original allocator.
 
-Copy the DLL into a JNA consumer's
+Copy `build\Release\triangle.dll` into a JNA consumer's
 `src\main\resources\win32-x86-64\triangle.dll` when updating that consumer.
 Native callers can link `triangle.lib` for the DLL or `triangle-static.lib`
 for static linking. Match the MSVC runtime setting when linking statically.

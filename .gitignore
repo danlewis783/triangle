@@ -1,6 +1,7 @@
-# CMake build output
+# MSBuild output, and Visual Studio's state and per-user settings
 /build/
-/CMakeUserPresets.json
+.vs/
+*.vcxproj.user
 
 # IntelliJ IDEA
 .idea/

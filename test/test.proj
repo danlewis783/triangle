@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Builds triangle.slnx and runs the behavioral tests:
+
+    unit            runs the Unity tests in test_triangle.exe;
+    mesh_contract   runs contract_validator.exe, which checks the mesh contracts;
+    dll_smoke       runs msvc-dll.exe, which triangulates and frees memory through triangle.dll;
+    golden_outputs  runs golden_runner.exe and predicate_oracle.exe into an empty directory and compares every dump with
+                    the baselines in test\golden after normalizing line endings.
+
+  Every test runs even if an earlier one fails, and the build fails at the end if any did. Configuration is Release
+  unless given; the golden dumps go to build\test\<configuration>\golden-actual.
+-->
+<Project DefaultTargets="Test" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Release</Configuration>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <RepositoryDir>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..'))</RepositoryDir>
+    <BinDir>$(RepositoryDir)\build\$(Configuration)</BinDir>
+    <GoldenDir>$(RepositoryDir)\test\golden</GoldenDir>
+    <GoldenActualDir>$(RepositoryDir)\build\test\$(Configuration)\golden-actual</GoldenActualDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProgramTest Include="unit" Program="test_triangle.exe" />
+    <ProgramTest Include="mesh_contract" Program="contract_validator.exe" />
+    <ProgramTest Include="dll_smoke" Program="msvc-dll.exe" />
+  </ItemGroup>
+
+  <!-- Compares the .txt files of two directories, as check-golden did under CMake. -->
+  <UsingTask TaskName="CompareGoldenOutputs" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <ExpectedDir ParameterType="System.String" Required="true" />
+      <ActualDir ParameterType="System.String" Required="true" />
+      <Matches ParameterType="System.Boolean" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        Func<string, string> read = path => File.ReadAllText(path).Replace("\r\n", "\n");
+        Func<string, List<string>> list = dir => Directory.Exists(dir)
+            ? Directory.GetFiles(dir, "*.txt").Select(Path.GetFileName).ToList()
+            : new List<string>();
+        List<string> expected = list(ExpectedDir);
+        List<string> actual = list(ActualDir);
+        Matches = true;
+        if (expected.Count == 0) {
+            Log.LogWarning("No golden baselines found in " + ExpectedDir);
+            Matches = false;
+        }
+        foreach (string name in expected) {
+            string path = Path.Combine(ActualDir, name);
+            if (!actual.Contains(name, StringComparer.OrdinalIgnoreCase)) {
+                Log.LogWarning("Missing golden output: " + path);
+                Matches = false;
+            } else if (read(Path.Combine(ExpectedDir, name)) != read(path)) {
+                Log.LogWarning("Golden output differs: " + path);
+                Matches = false;
+            }
+        }
+        foreach (string name in actual.Except(expected, StringComparer.OrdinalIgnoreCase)) {
+            Log.LogWarning("Unexpected golden output: " + Path.Combine(ActualDir, name));
+            Matches = false;
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="Build">
+    <MSBuild Projects="$(RepositoryDir)\triangle.slnx" Targets="Build"
+             Properties="Configuration=$(Configuration);Platform=$(Platform)" />
+  </Target>
+
+  <Target Name="Test" DependsOnTargets="Build;RunProgramTests;RunGoldenTest">
+    <Error Condition="'@(FailedTest)' != ''" Text="Tests failed: @(FailedTest, ', ')." />
+    <Message Importance="high" Text="All tests passed: @(ProgramTest, ', '), golden_outputs." />
+  </Target>
+
+  <!-- Runs once for each program test, which passes if the program exits with 0. -->
+  <Target Name="RunProgramTests" Outputs="%(ProgramTest.Identity)">
+    <PropertyGroup>
+      <TestName>%(ProgramTest.Identity)</TestName>
+      <ExitCode>-1</ExitCode>
+    </PropertyGroup>
+    <Exec Command="&quot;$(BinDir)\%(ProgramTest.Program)&quot;" WorkingDirectory="$(BinDir)"
+          IgnoreStandardErrorWarningFormat="true" ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="ExitCode" />
+    </Exec>
+    <ItemGroup>
+      <FailedTest Include="$(TestName)" Condition="'$(ExitCode)' != '0'" />
+    </ItemGroup>
+    <Message Importance="high" Condition="'$(ExitCode)' == '0'" Text="Passed: $(TestName)" />
+    <Message Importance="high" Condition="'$(ExitCode)' != '0'" Text="FAILED: $(TestName) (exit code $(ExitCode))" />
+  </Target>
+
+  <Target Name="RunGoldenTest">
+    <PropertyGroup>
+      <RunnerExitCode>-1</RunnerExitCode>
+      <OracleExitCode>-1</OracleExitCode>
+      <GoldenMatches>false</GoldenMatches>
+    </PropertyGroup>
+    <MakeDir Directories="$(GoldenActualDir)" />
+    <ItemGroup>
+      <StaleGoldenOutput Include="$(GoldenActualDir)\*.txt" />
+    </ItemGroup>
+    <Delete Files="@(StaleGoldenOutput)" />
+
+    <Exec Command="&quot;$(BinDir)\golden_runner.exe&quot; &quot;$(GoldenActualDir)&quot;"
+          IgnoreStandardErrorWarningFormat="true" ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="RunnerExitCode" />
+    </Exec>
+    <Exec Condition="'$(RunnerExitCode)' == '0'"
+          Command="&quot;$(BinDir)\predicate_oracle.exe&quot; &quot;$(GoldenActualDir)&quot;"
+          IgnoreStandardErrorWarningFormat="true" ContinueOnError="true">
+      <Output TaskParameter="ExitCode" PropertyName="OracleExitCode" />
+    </Exec>
+    <CompareGoldenOutputs Condition="'$(OracleExitCode)' == '0'" ExpectedDir="$(GoldenDir)"
+                          ActualDir="$(GoldenActualDir)">
+      <Output TaskParameter="Matches" PropertyName="GoldenMatches" />
+    </CompareGoldenOutputs>
+
+    <ItemGroup>
+      <FailedTest Include="golden_outputs" Condition="'$(GoldenMatches)' != 'true'" />
+    </ItemGroup>
+    <Message Importance="high" Condition="'$(GoldenMatches)' == 'true'" Text="Passed: golden_outputs" />
+    <Message Importance="high" Condition="'$(GoldenMatches)' != 'true'" Text="FAILED: golden_outputs" />
+  </Target>
+</Project>

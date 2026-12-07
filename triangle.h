@@ -20,7 +20,7 @@
 /*  How to call Triangle from another program                                */
 /*                                                                           */
 /*                                                                           */
-/*  See README-WINDOWS.md for the CMake build. Link against the static       */
+/*  See README-WINDOWS.md for the MSBuild build. Link against the static     */
 /*  library or the DLL import library to call triangulate().  Define REAL    */
 /*  as double before including this header to match the default build.       */
 /*                                                                           */

@@ -1,0 +1,17 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="msvc/triangle.vcxproj" />
+  <Project Path="msvc/triangle-static.vcxproj" />
+  <Folder Name="/test/">
+    <Project Path="test/test_triangle.vcxproj" />
+    <Project Path="test/golden_runner.vcxproj" />
+    <Project Path="test/predicate_oracle.vcxproj" />
+    <Project Path="test/contract_validator.vcxproj" />
+    <Project Path="test/phase_runner.vcxproj" />
+    <Project Path="test/msvc-dll.vcxproj" />
+  </Folder>
+</Solution>
