@@ -53,9 +53,9 @@
 /*    before calling triangulate(), so that Triangle overwrites the input    */
 /*    points with identical copies.)                                         */
 /*                                                                           */
-/*  `in', `out', and `vorout' are descriptions of the input, the output,     */
-/*  and the Voronoi output.  If the `v' (Voronoi output) switch is not used, */
-/*  `vorout' may be NULL.  `in' and `out' may never be NULL.                 */
+/*  `in' and `out' describe the input and output meshes and must be          */
+/*  non-NULL.  The fourth argument, `vorout', is reserved for ABI            */
+/*  compatibility.  Pass NULL.  If supplied, it is left untouched.           */
 /*                                                                           */
 /*  Certain fields of the input and output structures must be initialized,   */
 /*  as described below.                                                      */
@@ -125,11 +125,7 @@
 /*    edge.  Output only.                                                    */
 /*  `edgemarkerlist':  An array of edge markers; one int per edge.  Output   */
 /*    only.                                                                  */
-/*  `normlist':  An array of normal vectors, used for infinite rays in       */
-/*    Voronoi diagrams.  The first normal vector's x and y magnitudes are    */
-/*    at indices [0] and [1], followed by the remaining vectors.  For each   */
-/*    finite edge in a Voronoi diagram, the normal vector written is the     */
-/*    zero vector.  Two REALs per edge.  Output only.                        */
+/*  `normlist':  Reserved for ABI compatibility.                             */
 /*                                                                           */
 /*                                                                           */
 /*  Any input fields that Triangle will examine must be initialized.         */
@@ -204,18 +200,8 @@
 /*      the `B' switch is not.                                               */
 /*    - `holelist', `regionlist', `normlist', and all scalars may be ignored.*/
 /*                                                                           */
-/*  `vorout' (only needed if `v' switch is used):                            */
-/*                                                                           */
-/*    - `pointlist' must be initialized.  If `in->numberofpointattributes'   */
-/*      is not zero, `pointattributelist' must be initialized.               */
-/*      `pointmarkerlist' may be ignored.                                    */
-/*    - `edgelist' and `normlist' must both be initialized.                  */
-/*      `edgemarkerlist' may be ignored.                                     */
-/*    - Everything else may be ignored.                                      */
-/*                                                                           */
-/*  After a call to triangulate(), the valid fields of `out' and `vorout'    */
-/*  will depend, in an obvious way, on the choice of switches used.  Note    */
-/*  that when the `p' switch is used, the pointers `holelist' and            */
+/*  After a call to triangulate(), the valid fields of `out' depend on the   */
+/*  switches used.  When the `p' switch is used, the pointers `holelist' and */
 /*  `regionlist' are copied from `in' to `out', but no new space is          */
 /*  allocated; be careful that you don't free() the same array twice.  On    */
 /*  the other hand, Triangle will never copy the `pointlist' pointer (or any */
@@ -255,8 +241,8 @@ struct triangulateio {
   int numberofregions;                                    /* In / copied out */
 
   int *edgelist;                                                 /* Out only */
-  int *edgemarkerlist;            /* Not used with Voronoi diagram; out only */
-  REAL *normlist;                /* Used only with Voronoi diagram; out only */
+  int *edgemarkerlist;                                           /* Out only */
+  REAL *normlist;                          /* Reserved for ABI compatibility */
   int numberofedges;                                             /* Out only */
 };
 

@@ -24,13 +24,16 @@ remains.
 
 The following features were also removed because they are unused by the
 project this reduction targets:
-  - Voronoi diagram output (-v);
+  - Voronoi diagram output (-v, now ignored);
   - the sweepline and incremental Delaunay algorithms (-F, -i); the
     divide-and-conquer algorithm is retained;
   - reconstruction/refinement of an existing mesh (-r);
   - weighted/regular triangulation (-w), conforming Delaunay (-D),
     higher-order elements (-o2), the user-defined triangle test (-u), and
-    the mesh statistics and consistency-check reporting (-V, -C).
+    the final mesh statistics report and consistency checks (-C, now
+    ignored).
+
+The verbose switch (-V) is retained and still enables progress messages.
 
 The robust geometric predicates and the constrained quality-meshing core
 (PSLG input, segments, holes, regions, region attributes, area constraints,
@@ -39,8 +42,8 @@ test corpus (see the test/ directory) verifies that the reduced source
 produces byte-identical meshes for the retained feature set.
 
 Build and test instructions for this reduced source are in README-WINDOWS.md.
-The original sample input A.poly and example program tricall.c have been
-removed, as they exercised the now-absent command-line and file-I/O paths.
+The original command-line sample A.poly and library example tricall.c have
+been removed. The library example used Voronoi output and mesh refinement.
 
 The original README below is retained for historical reference. Its build
 instructions, command-line program, switches, and file formats describe the

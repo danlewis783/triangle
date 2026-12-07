@@ -692,7 +692,7 @@ struct behavior {
 /*   jettison: -j switch.                                                    */
 /*   firstnumber: inverse of -z switch.  All items are numbered starting     */
 /*     from `firstnumber'.                                                   */
-/*   edgesout: -e switch.  voronoi: -v switch.                               */
+/*   edgesout: -e switch.                                                    */
 /*   neighbors: -n switch.  geomview: -g switch.                             */
 /*   nobound: -B switch.  nopolywritten: -P switch.                          */
 /*   nonodewritten: -N switch.  noelewritten: -E switch.                     */
@@ -701,7 +701,6 @@ struct behavior {
 /*   nobisect: count of how often -Y switch is selected.                     */
 /*   steiner: maximum number of Steiner points, specified after -S switch.   */
 /*   dwyer: inverse of -l switch.                                            */
-/*   docheck: -C switch.                                                     */
 /*   quiet: -Q switch.  verbose: count of how often -V switch is selected.   */
 /*   usesegments: -p, -q, or -c switch; determines whether segments are      */
 /*     used at all.                                                          */
@@ -711,11 +710,10 @@ struct behavior {
   int poly, quality, vararea, fixedarea;
   int regionattrib, convex, jettison;
   int firstnumber;
-  int edgesout, voronoi, neighbors, geomview;
+  int edgesout, neighbors, geomview;
   int nobound, nopolywritten, nonodewritten, noelewritten, noiterationnum;
   int noholes, noexact;
   int dwyer;
-  int docheck;
   int quiet, verbose;
   int usesegments;
   int nobisect;
@@ -1304,12 +1302,11 @@ void parsecommandline(int argc, char **argv, struct behavior *b)
   b->vararea = b->fixedarea = 0;
   b->regionattrib = b->convex = b->jettison = 0;
   b->firstnumber = 1;
-  b->edgesout = b->voronoi = b->neighbors = b->geomview = 0;
+  b->edgesout = b->neighbors = b->geomview = 0;
   b->nobound = b->nopolywritten = b->nonodewritten = b->noelewritten = 0;
   b->noiterationnum = 0;
   b->noholes = b->noexact = 0;
   b->dwyer = 1;
-  b->docheck = 0;
   b->nobisect = 0;
   b->steiner = -1;
   b->minangle = 0.0;
@@ -1377,9 +1374,6 @@ void parsecommandline(int argc, char **argv, struct behavior *b)
         if (argv[i][j] == 'e') {
           b->edgesout = 1;
 	}
-        if (argv[i][j] == 'v') {
-          b->voronoi = 1;
-	}
         if (argv[i][j] == 'n') {
           b->neighbors = 1;
 	}
@@ -1419,13 +1413,6 @@ void parsecommandline(int argc, char **argv, struct behavior *b)
         if (argv[i][j] == 'l') {
           b->dwyer = 0;
         }
-#ifndef REDUCED
-#ifndef CDT_ONLY
-#endif /* not CDT_ONLY */
-        if (argv[i][j] == 'C') {
-          b->docheck = 1;
-        }
-#endif /* not REDUCED */
         if (argv[i][j] == 'Q') {
           b->quiet = 1;
         }
@@ -2074,12 +2061,10 @@ void initializetrisubpools(struct mesh *m, struct behavior *b)
   } else if (m->eextras + b->regionattrib > 0) {
     trisize = m->areaboundindex * sizeof(REAL);
   }
-  /* If a Voronoi diagram or triangle neighbor graph is requested, make    */
-  /*   sure there's room to store an integer index in each triangle.  This */
-  /*   integer index can occupy the same space as the subsegment pointers  */
-  /*   or attributes or area constraint or extra nodes.                    */
-  if ((b->voronoi || b->neighbors) &&
-      (trisize < 6 * sizeof(triangle) + sizeof(int))) {
+  /* If a triangle neighbor graph is requested, reserve room for an index. */
+  /*   The index can share space with subsegment pointers, attributes, or  */
+  /*   the area constraint.                                                */
+  if (b->neighbors && (trisize < 6 * sizeof(triangle) + sizeof(int))) {
     trisize = 6 * sizeof(triangle) + sizeof(int);
   }
 
@@ -8949,6 +8934,8 @@ void triangulate(char *triswitches, struct triangulateio *in,
   struct timezone tz;
 #endif /* not NO_TIMER */
 
+  (void) vorout;                       /* Reserved for ABI compatibility. */
+
 #ifndef NO_TIMER
   gettimeofday(&tv0, &tz);
 #endif /* not NO_TIMER */
@@ -9061,11 +9048,6 @@ void triangulate(char *triswitches, struct triangulateio *in,
     out->numberofsegments = m.subsegs.items;
   } else {
     out->numberofsegments = m.hullsize;
-  }
-  if (vorout != (struct triangulateio *) NULL) {
-    vorout->numberofpoints = m.triangles.items;
-    vorout->numberofpointattributes = m.nextras;
-    vorout->numberofedges = m.edges;
   }
   /* If not using iteration numbers, don't write a .node file if one was */
   /*   read, because the original one would be overwritten!              */

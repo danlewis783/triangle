@@ -140,6 +140,28 @@ void test_area_constraint_adds_steiner_points(void)
   free_output(&out);
 }
 
+void test_reserved_output_is_untouched(void)
+{
+  REAL square[8] = { 0,0,  1,0,  1,1,  0,1 };
+  struct triangulateio in, out, reserved;
+  unsigned char expected[sizeof(reserved)];
+
+  make_input(&in, square, 4);
+  make_output(&out);
+  make_output(&reserved);
+  reserved.numberofpoints = 41;
+  reserved.numberofpointattributes = 42;
+  reserved.numberofedges = 43;
+  memcpy(expected, &reserved, sizeof(reserved));
+
+  triangulate("zQvC", &in, &out, &reserved);
+
+  TEST_ASSERT_EQUAL_INT(2, out.numberoftriangles);
+  TEST_ASSERT_EQUAL_MEMORY(expected, &reserved, sizeof(reserved));
+
+  free_output(&out);
+}
+
 /* --- Runner -------------------------------------------------------------- */
 
 int main(void)
@@ -149,5 +171,6 @@ int main(void)
   RUN_TEST(test_square_edges_satisfy_euler);
   RUN_TEST(test_square_with_centre_gives_four_triangles);
   RUN_TEST(test_area_constraint_adds_steiner_points);
+  RUN_TEST(test_reserved_output_is_untouched);
   return UNITY_END();
 }
