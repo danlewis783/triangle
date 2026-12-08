@@ -1,7 +1,9 @@
 # Building Triangle on Windows x64
 
-Install Visual Studio or the standalone Microsoft C++ Build Tools with
-**Desktop development with C++** and a Windows SDK. Run these commands from
+Install Visual Studio or the standalone Microsoft C++ Build Tools, 2022
+version 17.13 or later (earlier versions of MSBuild cannot read
+`triangle.slnx`), with **Desktop development with C++** and a Windows SDK.
+Run these commands from
 the repository root in a **Developer PowerShell** or **Developer Command
 Prompt**, which put MSBuild on `PATH`.
 
@@ -19,7 +21,8 @@ with the same properties.
 
 For a headless CI job, run MSBuild by its full path, which needs no other
 environment. `vswhere`, which the Visual Studio installer puts in
-`%ProgramFiles(x86)%\Microsoft Visual Studio\Installer`, prints it:
+`%ProgramFiles(x86)%\Microsoft Visual Studio\Installer` (in PowerShell,
+`${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer`), prints it:
 
 ```text
 vswhere -latest -products * -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\amd64\MSBuild.exe
@@ -39,6 +42,17 @@ settings they share are in `msvc\Triangle.props`. The build uses `/fp:strict`
 to preserve the operations used by Triangle's exact predicates. It links the
 Microsoft runtime statically (`/MT` for Release and `/MTd` for Debug).
 
+Everything the build and the tests write goes under `build`: the outputs
+above in `build\Release` and `build\Debug`, intermediate files in
+`build\obj`, and test output in `build\test`. For a clean build, delete
+`build` and build again. `-t:Rebuild` on the solution does not remove the
+test output.
+
+```text
+Remove-Item -Recurse -Force build
+msbuild test\test.proj -p:Configuration=Release
+```
+
 ## Tests and reference meshes
 
 `test\test.proj` runs the Unity tests, compares the golden meshes and
@@ -49,7 +63,8 @@ baselines in `test\golden` after normalizing line endings. Every test runs
 even if an earlier one fails, and the build fails at the end if any did.
 
 Run both generators to refresh the baselines after an intentional output
-change, then review the Git diff.
+change, then review the Git diff. For a Debug build, use the programs in
+`build\Debug` here and below.
 
 ```text
 .\build\Release\golden_runner.exe test\golden
@@ -81,6 +96,10 @@ int triangulate(String switches, TriangulateIO in, TriangulateIO out,
 String tristrerror(int status);
 ```
 
+`vorout` remains only so that existing callers keep the same signature. Voronoi
+output has been removed and Triangle never reads or writes `vorout`, so pass
+`null` (or `NULL` from C).
+
 Several threads may call `triangulate` at once.
 
 Free Triangle-owned outputs through **the DLL's `trifree`**. Free caller-owned
@@ -89,4 +108,6 @@ inputs through their original allocator.
 Copy `build\Release\triangle.dll` into a JNA consumer's
 `src\main\resources\win32-x86-64\triangle.dll` when updating that consumer.
 Native callers can link `triangle.lib` for the DLL or `triangle-static.lib`
-for static linking. Match the MSVC runtime setting when linking statically.
+for static linking. `triangle-static.lib` uses the static runtime, so a
+program that links it must also compile with `/MT` (Release) or `/MTd`
+(Debug).
