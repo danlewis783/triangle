@@ -355,6 +355,7 @@
 #include <fpu_control.h>
 #endif /* LINUX */
 #ifdef TRILIBRARY
+#include <setjmp.h>   /* MODIFICATION: triexit() returns to triangulate(). */
 #include "triangle.h"
 #endif /* TRILIBRARY */
 
@@ -1408,6 +1409,18 @@ REAL area;                                      /* The area of the triangle. */
 /**                                                                         **/
 /**                                                                         **/
 
+/* MODIFICATION: the original ended the process here.  In the library,       */
+/*   triangulate() sets `triexitjump' before it starts, and triexit() jumps  */
+/*   back to it with `status', which triangulate() returns.  Whatever the    */
+/*   call had allocated is not freed.  Outside triangulate(), and in the     */
+/*   program, triexit() ends the process as it always did.                   */
+
+#ifdef TRILIBRARY
+static jmp_buf triexitjump;
+static int triexitjumpset = 0;
+static int triexitstatus;
+#endif /* TRILIBRARY */
+
 #ifdef ANSI_DECLARATORS
 void triexit(int status)
 #else /* not ANSI_DECLARATORS */
@@ -1416,6 +1429,12 @@ int status;
 #endif /* not ANSI_DECLARATORS */
 
 {
+#ifdef TRILIBRARY
+  if (triexitjumpset) {
+    triexitstatus = status;
+    longjmp(triexitjump, 1);
+  }
+#endif /* TRILIBRARY */
   exit(status);
 }
 
@@ -10013,6 +10032,13 @@ struct behavior *b;
     }
   }
   i++;
+  /* MODIFICATION: a single distinct vertex cannot be divided; the original  */
+  /*   recursed here until the stack overflowed.  The error is the one       */
+  /*   sweeplinedelaunay() reports.                                          */
+  if (i < 2) {
+    printf("Error:  Input vertices are all identical.\n");
+    triexit(1);
+  }
   if (b->dwyer) {
     /* Re-sort the array of vertices to accommodate alternating cuts. */
     divider = i >> 1;
@@ -12548,7 +12574,11 @@ char *polyfilename;
   } else {
     m->insegments = 0;
   }
-  if (b->convex || !b->poly) {
+  /* MODIFICATION: if the input vertices are collinear, there is no         */
+  /*   triangulation and no hull to enclose.  The original has this check   */
+  /*   only on the PSLG path above; without it, markhull() dereferences a   */
+  /*   NULL vertex.                                                         */
+  if ((b->convex || !b->poly) && (m->triangles.items > 0)) {
     /* Enclose the convex hull with subsegments. */
     if (b->verbose) {
       printf("  Enclosing convex hull with segments.\n");
@@ -14052,6 +14082,14 @@ FILE **polyfile;
       setvertexmark(vertexloop, 0);
     }
     setvertextype(vertexloop, INPUTVERTEX);
+    if (b->poly) {
+      /* MODIFICATION: start with no triangle.  makevertexmap() gives one to */
+      /*   every vertex in the triangulation, but a duplicate vertex is left */
+      /*   out of it, and insertsegment() read this pointer without its      */
+      /*   ever having been set.  NULL makes it find the vertex by point     */
+      /*   location.                                                         */
+      setvertex2tri(vertexloop, (triangle) NULL);
+    }
     /* Determine the smallest and largest x and y coordinates. */
     if (i == 0) {
       m->xmin = m->xmax = x;
@@ -14139,6 +14177,14 @@ int numberofpointattribs;
       setvertexmark(vertexloop, 0);
     }
     setvertextype(vertexloop, INPUTVERTEX);
+    if (b->poly) {
+      /* MODIFICATION: start with no triangle.  makevertexmap() gives one to */
+      /*   every vertex in the triangulation, but a duplicate vertex is left */
+      /*   out of it, and insertsegment() read this pointer without its      */
+      /*   ever having been set.  NULL makes it find the vertex by point     */
+      /*   location.                                                         */
+      setvertex2tri(vertexloop, (triangle) NULL);
+    }
     /* Determine the smallest and largest x and y coordinates. */
     if (i == 0) {
       m->xmin = m->xmax = x;
@@ -15662,15 +15708,18 @@ struct behavior *b;
 /*  - Write the output files and print the statistics.                       */
 /*  - Check the consistency and Delaunay property of the mesh (-C).          */
 /*                                                                           */
+/*  MODIFICATION: triangulate() returns TRIANGLE_OK, or the status that the  */
+/*  original passed to exit() on an error (see triexit()).                   */
+/*                                                                           */
 /*****************************************************************************/
 
 #ifdef TRILIBRARY
 
 #ifdef ANSI_DECLARATORS
-void triangulate(char *triswitches, struct triangulateio *in,
-                 struct triangulateio *out, struct triangulateio *vorout)
+int triangulate(char *triswitches, struct triangulateio *in,
+                struct triangulateio *out, struct triangulateio *vorout)
 #else /* not ANSI_DECLARATORS */
-void triangulate(triswitches, in, out, vorout)
+int triangulate(triswitches, in, out, vorout)
 char *triswitches;
 struct triangulateio *in;
 struct triangulateio *out;
@@ -15703,6 +15752,15 @@ char **argv;
   struct timeval tv0, tv1, tv2, tv3, tv4, tv5, tv6;
   struct timezone tz;
 #endif /* not NO_TIMER */
+
+#ifdef TRILIBRARY
+  /* MODIFICATION: triexit() returns here on an error. */
+  if (setjmp(triexitjump) != 0) {
+    triexitjumpset = 0;
+    return triexitstatus;
+  }
+  triexitjumpset = 1;
+#endif /* TRILIBRARY */
 
 #ifndef NO_TIMER
   gettimeofday(&tv0, &tz);
@@ -16001,7 +16059,36 @@ char **argv;
 #endif /* not REDUCED */
 
   triangledeinit(&m, &b);
-#ifndef TRILIBRARY
+#ifdef TRILIBRARY
+  triexitjumpset = 0;                                      /* MODIFICATION */
+  return TRIANGLE_OK;                                      /* MODIFICATION */
+#else /* not TRILIBRARY */
   return 0;
 #endif /* not TRILIBRARY */
 }
+
+#ifdef TRILIBRARY
+
+/*****************************************************************************/
+/*                                                                           */
+/*  tristrerror()   Describe a status returned by triangulate().             */
+/*                  (MODIFICATION: new.  The other builds of Triangle that   */
+/*                  are called through the same interface have it too.)      */
+/*                                                                           */
+/*****************************************************************************/
+
+#ifdef ANSI_DECLARATORS
+const char *tristrerror(int status)
+#else /* not ANSI_DECLARATORS */
+const char *tristrerror(status)
+int status;
+#endif /* not ANSI_DECLARATORS */
+
+{
+  if (status == TRIANGLE_OK) {
+    return "success";
+  }
+  return "error: Triangle printed the reason on standard output";
+}
+
+#endif /* TRILIBRARY */

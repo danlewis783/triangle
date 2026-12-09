@@ -43,11 +43,18 @@
 /*                                                                           */
 /*  The calling convention for triangulate() follows.                        */
 /*                                                                           */
-/*      void triangulate(triswitches, in, out, vorout)                       */
+/*      int triangulate(triswitches, in, out, vorout)                        */
 /*      char *triswitches;                                                   */
 /*      struct triangulateio *in;                                            */
 /*      struct triangulateio *out;                                           */
 /*      struct triangulateio *vorout;                                        */
+/*                                                                           */
+/*  MODIFICATION: triangulate() returns TRIANGLE_OK (zero) on success.  On   */
+/*  an error, where the original ended the process, it prints the error as  */
+/*  before and returns the status the original passed to exit(), which is    */
+/*  TRIANGLE_ERROR.  It does not free what the call allocated, and `out' may */
+/*  be partly written.  tristrerror() describes a status.  Triangle keeps    */
+/*  global state, so only one thread at a time may call triangulate().      */
 /*                                                                           */
 /*  `triswitches' is a string containing the command line switches you wish  */
 /*  to invoke.  No initial dash is required.  Some suggestions:              */
@@ -278,11 +285,19 @@ struct triangulateio {
   int numberofedges;                                             /* Out only */
 };
 
+/* MODIFICATION: the statuses triangulate() returns.                         */
+
+#define TRIANGLE_OK      0                                       /* Success. */
+#define TRIANGLE_ERROR   1     /* An error, which Triangle printed.  Every   */
+                               /*   error has this status.                   */
+
 #ifdef ANSI_DECLARATORS
-void triangulate(char *, struct triangulateio *, struct triangulateio *,
-                 struct triangulateio *);
+int triangulate(char *, struct triangulateio *, struct triangulateio *,
+                struct triangulateio *);
 void trifree(VOID *memptr);
+const char *tristrerror(int status);
 #else /* not ANSI_DECLARATORS */
-void triangulate();
+int triangulate();
 void trifree();
+const char *tristrerror();
 #endif /* not ANSI_DECLARATORS */

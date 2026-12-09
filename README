@@ -14,6 +14,28 @@ There is no warranty whatsoever.  Use at your own risk.
 See README-WINDOWS.md for this checkout's MSBuild build and tests. The build
 instructions below describe the original distribution.
 
+Bug fixes
+---------
+
+This branch, original-fixes, is Triangle 1.6 with only these changes, each
+marked MODIFICATION in triangle.c and triangle.h:
+
+- In the library, triangulate() returns a status: TRIANGLE_OK, or
+  TRIANGLE_ERROR where the original ended the process.  triexit() jumps back
+  to triangulate(), which returns the status the original passed to exit().
+  Whatever the call allocated is not freed.  tristrerror() describes a
+  status.  The program still ends with that status.
+- Input with every vertex in one place is an error with the default
+  divide-and-conquer algorithm, as it was with the sweepline.  The original
+  recursed until the stack overflowed.
+- Collinear vertices with c, q, or a but without p give no triangles.  The
+  original dereferenced NULL in markhull().
+- A segment with an endpoint at a duplicate vertex is inserted.  The
+  original read the duplicate's triangle pointer, which was never set.
+
+Triangle still keeps global state, so only one thread at a time may call
+triangulate().
+
 Triangle generates exact Delaunay triangulations, constrained Delaunay
 triangulations, conforming Delaunay triangulations, Voronoi diagrams, and
 high-quality triangular meshes.  The latter can be generated with no small

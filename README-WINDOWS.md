@@ -42,7 +42,9 @@ used by Triangle's exact predicates. It links the Microsoft runtime statically
 
 `test\test.proj` runs the mesher on `A.poly`, repeats it with quality meshing
 enabled, runs the static-library example, and exercises triangulation and
-memory release through the DLL with `msvc-dll.exe`. Each mesher test verifies
+memory release through the DLL with `msvc-dll.exe`, which also checks the
+error status and each input that crashed the original (see "Bug fixes" in
+`README`). Each mesher test verifies
 that the node, element, and segment output files were created in its own
 directory under `build\test`. Every test runs even if an earlier one fails,
 and the build fails at the end if any did.
@@ -50,8 +52,10 @@ and the build fails at the end if any did.
 ## DLL consumers, including JNA
 
 Load `triangle.dll` (for example, JNA `Native.load("triangle", ...)`). The
-Windows x64 build uses double-precision coordinates and exports `triangulate`
-and `trifree`.
+Windows x64 build uses double-precision coordinates and exports `triangulate`,
+`trifree`, and `tristrerror`. `triangulate` returns `TRIANGLE_OK`, or
+`TRIANGLE_ERROR` after printing the error; it keeps global state, so call it
+from one thread at a time.
 
 Free Triangle-owned outputs through **the DLL's `trifree`**. Free caller-owned
 inputs through their original allocator.
