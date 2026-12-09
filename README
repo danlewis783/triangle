@@ -73,6 +73,15 @@ marked MODIFICATION in triangle.c.
     library about 5% faster overall and up to 11% faster in refinement
     with an area bound.
 
+Two more of the Rust port's refinement speed-ups were tried here and left
+out (December 2026, MSVC, measured through JNA).  Finding a triangle's
+shortest edge without branching made no difference.  Prefetching the
+triangles and vertices that the edge-flip loop and the bad triangle queue
+look at next made refinement of 200,000 scattered points 8-10% faster, but
+refinement by area and of captured PSLGs at q=33 1-4% slower, whichever
+of the prefetches were kept; the meshes the library is used for are of
+the second kind.  Neither changes the mesh.
+
 Build and test instructions for this reduced source are in README-WINDOWS.md.
 The original command-line sample A.poly and library example tricall.c have
 been removed. The library example used Voronoi output and mesh refinement.
